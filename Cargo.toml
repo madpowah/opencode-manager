@@ -1,0 +1,21 @@
+[package]
+name = "opencode-manager"
+version = "0.1.0"
+edition = "2024"
+description = "Tableau de bord desktop pour suivre et piloter plusieurs sessions OpenCode"
+license = "MIT"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = ["glow", "default_fonts", "clipboard", "links", "wayland", "x11"] }
+egui = "0.37"
+egui_extras = { version = "0.37", default-features = false, features = ["image", "file", "http"] }
+egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting", "load-images", "fetch"] }
+futures-util = "0.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "query", "rustls"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+
+[profile.release]
+opt-level = 2
+lto = "thin"

@@ -1,0 +1,276 @@
+# OpenCode Manager
+
+**English** · [Français](README.md)
+
+A **100% Rust** desktop dashboard (egui/eframe) to monitor and drive multiple
+OpenCode sessions at the same time.
+
+Each tracked session appears as a card with its live status, subagents, running
+time and context-window usage. Click a card to open the session full-size,
+read its history and live stream, and send new messages. You can stop following
+a session at any time without interrupting it.
+
+## Features
+
+- **Multi-session dashboard**: responsive card grid.
+- **Live status**: running / inactive / failed / interrupted / retrying, with
+  the current run duration.
+- **Card color code**: amber = user action required, green = running, gray =
+  inactive (border, tinted background and left stripe).
+- **Urgency ordering**: sessions waiting for an action come first, then running
+  sessions, then inactive ones.
+- **Subagent action required**: the parent session also turns amber; the
+  subagent is clickable in the side panel to open its session and answer the
+  permission.
+- **Subagents**: active and total counts, including nested subagents when their
+  hierarchy is present in the recent catalog.
+- **Context**: used tokens / model limit with a colored gauge.
+- **Detail view**: message history, collapsible tool calls, collapsed reasoning,
+  live response streaming.
+- **Full Markdown rendering**: headings, lists, task lists, tables, quotes,
+  links, images, syntax-highlighted code blocks and GFM alerts.
+- **Real OpenCode CLI theme**: reads `cli.json`, applies the selected theme
+  (`opencode`, `tokyonight`, custom themes, etc.) and its syntax highlighting.
+- **Interaction**: send prompts, interrupt execution, answer permission
+  requests (`once`, `always`, `deny`).
+- **Session creation**: directory chooser powered by the OpenCode API, model
+  picker with the OpenCode default first.
+- **Model switching**: click the model name in a session header or side panel.
+- **Session picker**: search by title, directory, agent or ID; include or hide
+  subagents.
+- **Persistent tracking**: the tracked-session list survives restarts.
+- **Automatic reconnection**: if the OpenCode service restarts, the app finds
+  the new port and reconnects.
+- **French / English UI**: language switch in the **Settings** dialog, with
+  more options to come.
+- **Diagnostic mode**: `--probe` prints connection and API status without
+  opening a window.
+
+## Requirements
+
+- Stable Rust (edition 2024, tested with rustc 1.99).
+- OpenCode **V2** installed and started at least once, so the background
+  service is available.
+- Linux with X11 or Wayland (tested under WSLg). Rendering uses OpenGL
+  (`glow`) and falls back to software rendering when needed.
+
+## Run
+
+```sh
+cargo run --release
+```
+
+Or build then run:
+
+```sh
+cargo build --release
+./target/release/opencode-manager
+```
+
+Headless diagnostic:
+
+```sh
+cargo run -- --probe
+```
+
+### Graphics troubleshooting (WSL / OpenGL drivers)
+
+On some WSLg setups Mesa prints `libEGL` warnings but the app still starts. If
+no window appears, force software rendering:
+
+```sh
+LIBGL_ALWAYS_SOFTWARE=1 cargo run --release
+```
+
+To force X11 instead of Wayland:
+
+```sh
+WAYLAND_DISPLAY= cargo run --release
+```
+
+## Usage
+
+### Follow an existing session
+
+1. Click **Follow**.
+2. Search for the session and click **Follow**.
+3. Repeat for every session you want to monitor.
+4. Click a card to open the session full-size.
+5. Type a message and send it with **Send** or `Ctrl+Enter`.
+6. `Esc` or **← Dashboard** returns to the grid.
+7. The `×` on a card, or **× Stop following this session** in the side panel,
+   stops tracking. The session keeps running in OpenCode.
+
+### Create a session
+
+1. Click **+ New** (or **+ New session** on the empty screen).
+2. Type the working directory, or click **Browse…** to use the built-in
+   directory browser (backed by the OpenCode API).
+3. Pick a model: **OpenCode default** is offered first, followed by the
+   searchable model list.
+4. Click **Create session**. It is created through `POST /api/session`, added to
+   the dashboard and opened directly.
+
+The last used directory is remembered in the application config.
+
+### Settings and language
+
+The **Settings** button in the top bar opens a dialog where you can switch
+between **French** and **English**. The choice applies immediately and is
+persisted. This dialog will host future options.
+
+### Change model
+
+In an open session, click the model name:
+
+- in the conversation header (underlined);
+- or in the **Model** row of the side panel.
+
+The picker opens with the current model marked `CURRENT`. The selection is
+applied immediately through `POST /api/session/{id}/model`.
+
+## How it works
+
+The app does not start OpenCode: it connects to the **background service**
+already used by the TUI.
+
+1. It reads `~/.local/state/opencode/service.json` (or
+   `$XDG_STATE_HOME/opencode/service.json`) to get the URL and password.
+2. Authentication uses Basic Auth with the `opencode` user.
+3. A Tokio engine polls:
+   - `GET /api/session`: recent session catalog;
+   - `GET /api/session/active`: running sessions;
+   - `GET /api/session/{id}`: status, title, model, cumulative tokens;
+   - `GET /api/session?parentID={id}`: subagents;
+   - `GET /api/session/{id}/message`: history and latest context;
+   - `GET /api/session/{id}/permission`: pending permissions;
+   - `GET /api/model`: model context limits.
+4. A `GET /api/event` SSE stream updates state in real time
+   (`session.status`, `session.execution.*`, `session.text.delta`,
+   `session.tool.*`, `permission.*`, etc.).
+5. Actions use `POST /api/session/{id}/prompt`,
+   `POST /api/session/{id}/interrupt` and
+   `POST /api/session/{id}/permission/{requestID}/reply`.
+
+### Context computation
+
+The displayed context is based on the last completed assistant message:
+
+```text
+input + cache.read + cache.write + output
+```
+
+The limit comes from `limit.context` in `/api/model`. Context is refreshed less
+often than status (about every 6 s) to limit requests.
+
+### Subagents
+
+Subagents are child sessions (`parentID`). The app walks the parent chain to
+count nested subagents too. The counter shows `active / total`.
+
+### Markdown rendering and CLI theme
+
+The chat uses `egui_commonmark` (CommonMark + GFM) for full rendering:
+headings, emphasis, nested lists, task lists, tables, quotes, clickable links,
+images, syntax-highlighted code blocks and GitHub alerts (`[!NOTE]`,
+`[!WARNING]`, etc.).
+
+Appearance and Markdown colors are resolved from the real OpenCode CLI config:
+
+1. read `$XDG_CONFIG_HOME/opencode/cli.json` (or
+   `~/.config/opencode/cli.json`);
+2. merge `OPENCODE_CLI_CONFIG_CONTENT` over it, as the CLI does;
+3. read `theme.name` (default `opencode`) and `theme.mode`
+   (`system`, `dark`, `light`);
+4. prefer a custom theme in `.opencode/themes/<name>.json` (project), then
+   `~/.config/opencode/themes/<name>.json` (global);
+5. otherwise use one of the 34 embedded OpenCode themes (`opencode`,
+   `tokyonight`, `catppuccin`, `gruvbox`, `dracula`, `nord`, `github`,
+   `solarized`, etc.).
+
+`system` mode uses the terminal background published by OpenCode in
+`~/.local/state/opencode/latest/tui/system-theme.json` to choose light or dark.
+Background, panels, borders, text, accents, links, code backgrounds and syntax
+colors follow the resolved theme. Markdown headings use the text color
+(limitation of the `egui_commonmark` renderer, which does not expose a color per
+element type).
+
+The theme is loaded at startup; restart the app after changing `cli.json`.
+
+The embedded themes (`assets/themes.json`) are OpenCode project assets (MIT).
+
+## Configuration and environment variables
+
+Tracked sessions, the last used directory and the UI language are stored in:
+
+```text
+~/.config/opencode-manager/config.json
+```
+
+Useful environment variables:
+
+| Variable | Purpose |
+| --- | --- |
+| `OPENCODE_URL` | Override the service URL (e.g. `http://127.0.0.1:49374`). |
+| `OPENCODE_PASSWORD` | Basic Auth password when `OPENCODE_URL` is set. |
+| `OPENCODE_USERNAME` | Basic Auth user (default: `opencode`). |
+| `OPENCODE_SERVICE_FILE` | Alternative path to `service.json`. |
+| `OPENCODE_MANAGER_CONFIG_DIR` | Application config directory. |
+| `OPENCODE_CLI_CONFIG_CONTENT` | Inline JSON merged over `cli.json` (theme, etc.). |
+
+## Code structure
+
+```text
+src/
+  main.rs      entry point, eframe window, --probe mode
+  api.rs       OpenCode HTTP client + service discovery
+  engine.rs    Tokio runtime, polling, SSE stream, commands
+  theme.rs     OpenCode CLI theme and config resolution
+  model.rs     data structures and display helpers
+  state.rs     shared state between engine and UI
+  config.rs    tracked sessions, directory and language persistence
+  i18n.rs      French / English translations
+  ui/mod.rs    dashboard, detail view, pickers, chat rendering
+assets/
+  themes.json  embedded OpenCode themes (34 themes)
+```
+
+The engine and UI communicate through:
+
+- an `Arc<Mutex<Shared>>` for state (UI reads, engine writes);
+- a `tokio::sync::mpsc` channel for commands from the UI to the engine.
+
+## Known limitations
+
+- Chat history is loaded in pages of 150 messages (the most recent ones).
+- The session picker catalog contains the 500 most recent sessions; older
+  sessions are not listed.
+- Context is an estimate based on the last completed assistant message; during
+  a turn the value can lag slightly.
+- Generic forms (`/api/session/{id}/form`) are not rendered yet; only
+  permissions are handled.
+- File attachments, skills and slash commands are not exposed in the composer
+  (text only).
+- The directory browser lists directories but cannot create a new one.
+- The model list is the global OpenCode service list; the default model itself
+  is resolved by OpenCode for the chosen directory.
+- Per-element Markdown colors (headings, `strong`, `emphasis`, quotes) are not
+  all exposed by `egui_commonmark`; text, links, code backgrounds and syntax
+  highlighting do follow the CLI theme.
+- Remote Markdown images are loaded by egui's HTTP loader; local images use
+  `file://` or a path resolved by egui.
+- The app targets a local OpenCode service. It reads the local password and
+  only sends it to the configured service.
+
+## Roadmap
+
+- System notifications when a tracked session finishes.
+- Drag-and-drop card reordering.
+- "Running only" filters and finished-session history.
+- Interactive forms and slash command support.
+- Embedded PTY terminal.
+
+## License
+
+MIT. The themes embedded in `assets/themes.json` come from the
+[OpenCode](https://github.com/anomalyco/opencode) project (MIT).

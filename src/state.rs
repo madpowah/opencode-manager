@@ -1,0 +1,537 @@
+//! État partagé entre le moteur asynchrone et l'interface egui.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::i18n::Language;
+use crate::model::{
+    FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, SessionInfo,
+};
+
+#[derive(Clone, Debug, Default)]
+pub struct Tracked {
+    pub id: String,
+    pub info: Option<SessionInfo>,
+    pub running: bool,
+    pub running_since: Option<i64>,
+    pub last_activity: i64,
+    pub outcome: Option<String>,
+    pub retry: Option<u32>,
+    pub retry_message: Option<String>,
+    pub subagents_running: usize,
+    pub subagents_total: usize,
+    pub children: Vec<SessionInfo>,
+    pub context_tokens: u64,
+    pub context_limit: u64,
+    pub unseen: bool,
+    pub missing: bool,
+}
+
+impl Tracked {
+    pub fn new(id: String) -> Self {
+        Self {
+            id,
+            ..Default::default()
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.info
+            .as_ref()
+            .map(SessionInfo::display_title)
+            .unwrap_or_else(|| self.id.clone())
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Detail {
+    pub id: String,
+    pub info: Option<SessionInfo>,
+    pub messages: Vec<Value>,
+    pub permissions: Vec<PermissionReq>,
+    pub children: Vec<(SessionInfo, bool)>,
+    pub streaming: String,
+    pub streaming_reasoning: String,
+    pub streaming_msg_id: Option<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub needs_reload: bool,
+    pub running: bool,
+    pub running_since: Option<i64>,
+    pub context_tokens: u64,
+    pub context_limit: u64,
+    pub missing: bool,
+}
+
+impl Detail {
+    pub fn new(id: String) -> Self {
+        Self {
+            id,
+            info: None,
+            messages: Vec::new(),
+            permissions: Vec::new(),
+            children: Vec::new(),
+            streaming: String::new(),
+            streaming_reasoning: String::new(),
+            streaming_msg_id: None,
+            loading: true,
+            error: None,
+            needs_reload: false,
+            running: false,
+            running_since: None,
+            context_tokens: 0,
+            context_limit: 0,
+            missing: false,
+        }
+    }
+
+    pub fn title(&self) -> String {
+        self.info
+            .as_ref()
+            .map(SessionInfo::display_title)
+            .unwrap_or_else(|| self.id.clone())
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DirListing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<FsEntry>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+impl DirListing {
+    pub fn from_listing(listing: FsListing) -> Self {
+        Self {
+            path: listing.path,
+            parent: listing.parent,
+            entries: listing.entries,
+            loading: false,
+            error: None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub connected: bool,
+    pub live: bool,
+    pub service_url: String,
+    pub error: Option<String>,
+    pub tracked: Vec<Tracked>,
+    pub active: HashSet<String>,
+    pub catalog: Vec<SessionInfo>,
+    pub catalog_loading: bool,
+    pub catalog_error: Option<String>,
+    pub model_meta: HashMap<String, ModelMeta>,
+    pub model_catalog: Vec<ModelInfo>,
+    pub default_model: Option<ModelInfo>,
+    pub models_loading: bool,
+    pub models_error: Option<String>,
+    pub parents: HashMap<String, String>,
+    pub pending_permissions: HashMap<String, Vec<PermissionReq>>,
+    pub detail: Option<Arc<Detail>>,
+    pub now: i64,
+    pub last_sync: i64,
+    pub last_directory: Option<String>,
+    pub dir_listing: Option<DirListing>,
+    pub create_pending: bool,
+    pub create_error: Option<String>,
+    pub created_session: Option<String>,
+    pub language: Language,
+}
+
+pub struct TrackedFetch {
+    pub info: Option<SessionInfo>,
+    pub missing: bool,
+    pub children: Vec<SessionInfo>,
+    pub context_tokens: Option<u64>,
+    pub permissions: Option<Vec<PermissionReq>>,
+}
+
+pub struct DetailFetch {
+    pub info: Option<SessionInfo>,
+    pub messages: Vec<Value>,
+    pub permissions: Vec<PermissionReq>,
+    pub children: Vec<SessionInfo>,
+    pub context_tokens: u64,
+    pub context_limit: u64,
+}
+
+impl Shared {
+    pub fn model_meta_for(&self, info: &SessionInfo) -> Option<&ModelMeta> {
+        let qualified = format!("{}/{}", info.provider_id, info.model_id);
+        self.model_meta
+            .get(&qualified)
+            .or_else(|| self.model_meta.get(&info.model_id))
+    }
+
+    pub fn add_tracked(&mut self, id: String) -> bool {
+        if id.trim().is_empty() || self.tracked.iter().any(|t| t.id == id) {
+            return false;
+        }
+        let mut tracked = Tracked::new(id);
+        tracked.context_limit = 0;
+        self.tracked.push(tracked);
+        true
+    }
+
+    /// Applique le modèle choisi sans attendre le prochain rafraîchissement.
+    pub fn set_model(&mut self, id: &str, model: &ModelRef) {
+        let limit = self
+            .model_meta
+            .get(&format!("{}/{}", model.provider_id, model.id))
+            .or_else(|| self.model_meta.get(&model.id))
+            .map(|m| m.context_limit)
+            .unwrap_or(0);
+
+        if let Some(tracked) = self.tracked.iter_mut().find(|t| t.id == id) {
+            if let Some(info) = &mut tracked.info {
+                info.model_id = model.id.clone();
+                info.provider_id = model.provider_id.clone();
+            }
+            tracked.context_limit = limit;
+        }
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == id
+        {
+            let detail = Arc::make_mut(detail);
+            if let Some(info) = &mut detail.info {
+                info.model_id = model.id.clone();
+                info.provider_id = model.provider_id.clone();
+            }
+            detail.context_limit = limit;
+            detail.needs_reload = true;
+        }
+    }
+
+    /// Ajoute une session qui vient d'être créée et renseigne immédiatement
+    /// sa carte avant le prochain rafraîchissement.
+    pub fn add_created(&mut self, info: SessionInfo) {
+        let id = info.id.clone();
+        self.add_tracked(id.clone());
+        let limit = self
+            .model_meta_for(&info)
+            .map(|m| m.context_limit)
+            .unwrap_or(0);
+        if let Some(tracked) = self.tracked.iter_mut().find(|t| t.id == id) {
+            tracked.last_activity = info.updated;
+            tracked.context_limit = limit;
+            tracked.info = Some(info);
+            tracked.missing = false;
+        }
+        self.created_session = Some(id);
+    }
+
+    pub fn remove_tracked(&mut self, id: &str) {
+        self.tracked.retain(|t| t.id != id);
+        self.pending_permissions.remove(id);
+        if self.detail.as_ref().is_some_and(|d| d.id == id) {
+            self.detail = None;
+        }
+    }
+
+    pub fn tracked_ids(&self) -> Vec<String> {
+        self.tracked.iter().map(|t| t.id.clone()).collect()
+    }
+
+    pub fn is_open(&self, id: &str) -> bool {
+        self.detail.as_ref().is_some_and(|d| d.id == id)
+    }
+
+    /// Remonte la chaîne des parents pour savoir si `session` appartient au
+    /// sous-arbre de `ancestor` (sous-agents imbriqués inclus).
+    pub fn is_descendant(&self, session: &str, ancestor: &str) -> bool {
+        let mut current = session;
+        for _ in 0..32 {
+            let Some(parent) = self.parents.get(current) else {
+                return false;
+            };
+            if parent == ancestor {
+                return true;
+            }
+            current = parent;
+        }
+        false
+    }
+
+    /// Applique les données fraîchement récupérées pour une session suivie.
+    pub fn apply_fetch(&mut self, id: &str, fetch: TrackedFetch) {
+        let open = self.is_open(id);
+        if let Some(permissions) = &fetch.permissions {
+            if permissions.is_empty() {
+                self.pending_permissions.remove(id);
+            } else {
+                self.pending_permissions
+                    .insert(id.to_string(), permissions.clone());
+            }
+        }
+
+        let children_with_status: Vec<(SessionInfo, bool)> = fetch
+            .children
+            .iter()
+            .map(|c| (c.clone(), self.active.contains(&c.id)))
+            .collect();
+        let running = self.active.contains(id);
+        let subagents_running = self
+            .active
+            .iter()
+            .filter(|active_id| self.is_descendant(active_id, id))
+            .count();
+        let subagents_total = children_with_status.len();
+
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == id
+        {
+            let detail = Arc::make_mut(detail);
+            if let Some(permissions) = &fetch.permissions {
+                detail.permissions = permissions.clone();
+            }
+            detail.children = children_with_status;
+        }
+
+        let limit = fetch
+            .info
+            .as_ref()
+            .or_else(|| {
+                self.tracked
+                    .iter()
+                    .find(|t| t.id == id)
+                    .and_then(|t| t.info.as_ref())
+            })
+            .and_then(|info| self.model_meta_for(info))
+            .map(|m| m.context_limit)
+            .unwrap_or(0);
+
+        let Some(tracked) = self.tracked.iter_mut().find(|t| t.id == id) else {
+            return;
+        };
+
+        tracked.running = running;
+        tracked.missing = fetch.missing;
+        tracked.children = fetch.children.clone();
+        tracked.subagents_total = subagents_total;
+        tracked.subagents_running = subagents_running;
+        if let Some(info) = &fetch.info {
+            tracked.last_activity = info.updated;
+            if running {
+                tracked.running_since = info.busy.or(tracked.running_since).or(Some(info.updated));
+                tracked.outcome = None;
+            } else {
+                tracked.running_since = None;
+                if let Some(outcome) = &info.outcome {
+                    tracked.outcome = Some(outcome.clone());
+                }
+            }
+            tracked.info = Some(info.clone());
+        }
+        if !running {
+            tracked.running_since = None;
+        }
+        if let Some(ctx) = fetch.context_tokens {
+            tracked.context_tokens = ctx;
+        }
+        tracked.context_limit = limit;
+        if open {
+            tracked.unseen = false;
+        }
+    }
+
+    pub fn apply_detail(&mut self, id: &str, fetch: DetailFetch) {
+        let running = self.active.contains(id);
+        let running_since = fetch.info.as_ref().and_then(|i| i.busy);
+        let children: Vec<(SessionInfo, bool)> = fetch
+            .children
+            .into_iter()
+            .map(|c| (c.clone(), self.active.contains(&c.id)))
+            .collect();
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == id
+        {
+            let detail = Arc::make_mut(detail);
+            let stream_id = detail.streaming_msg_id.clone();
+            let stream_is_committed = stream_id
+                .as_ref()
+                .map(|sid| {
+                    fetch
+                        .messages
+                        .iter()
+                        .any(|m| m["id"].as_str() == Some(sid.as_str()))
+                })
+                .unwrap_or(true);
+            detail.info = fetch.info;
+            detail.messages = fetch.messages;
+            detail.permissions = fetch.permissions;
+            detail.children = children;
+            detail.loading = false;
+            detail.needs_reload = false;
+            detail.error = None;
+            detail.running = running;
+            detail.running_since = running_since;
+            detail.context_tokens = fetch.context_tokens;
+            detail.context_limit = fetch.context_limit;
+            detail.missing = false;
+            if stream_is_committed {
+                detail.streaming.clear();
+                detail.streaming_reasoning.clear();
+                detail.streaming_msg_id = None;
+            }
+        }
+    }
+
+    pub fn mark_missing(&mut self, id: &str) {
+        if let Some(t) = self.tracked.iter_mut().find(|t| t.id == id) {
+            t.missing = true;
+            t.running = false;
+        }
+        if let Some(d) = self.detail.as_mut()
+            && d.id == id
+        {
+            let d = Arc::make_mut(d);
+            d.missing = true;
+            d.loading = false;
+            d.running = false;
+            d.error = Some("Cette session n'existe plus côté OpenCode.".into());
+        }
+    }
+
+    pub fn set_running(&mut self, id: &str, running: bool, ts: i64, outcome: Option<&str>) {
+        let open = self.is_open(id);
+        if let Some(t) = self.tracked.iter_mut().find(|t| t.id == id) {
+            if running {
+                if !t.running || t.running_since.is_none() {
+                    t.running_since = Some(ts);
+                }
+                t.running = true;
+                t.retry = None;
+                t.retry_message = None;
+                t.outcome = None;
+                t.unseen = false;
+                t.last_activity = ts;
+                t.missing = false;
+            } else {
+                t.running = false;
+                t.running_since = None;
+                if let Some(outcome) = outcome {
+                    t.outcome = Some(outcome.to_string());
+                }
+                if !open {
+                    t.unseen = true;
+                }
+            }
+        }
+        if let Some(d) = self.detail.as_mut()
+            && d.id == id
+        {
+            let d = Arc::make_mut(d);
+            d.running = running;
+            if running {
+                if d.running_since.is_none() {
+                    d.running_since = Some(ts);
+                }
+            } else {
+                d.running_since = None;
+                d.needs_reload = true;
+            }
+        }
+    }
+
+    pub fn set_retry(&mut self, id: &str, attempt: u32, message: String) {
+        if let Some(t) = self.tracked.iter_mut().find(|t| t.id == id) {
+            t.retry = Some(attempt);
+            t.retry_message = Some(message);
+        }
+    }
+
+    pub fn set_active(&mut self, active: Vec<String>) {
+        self.active = active.into_iter().collect();
+    }
+
+    /// Nombre de demandes de permission en attente pour une session et tous
+    /// ses sous-agents connus.
+    pub fn pending_permission_count(&self, id: &str) -> usize {
+        self.pending_permissions
+            .iter()
+            .filter(|(session_id, list)| {
+                !list.is_empty()
+                    && (session_id.as_str() == id || self.is_descendant(session_id, id))
+            })
+            .map(|(_, list)| list.len())
+            .sum()
+    }
+
+    pub fn refresh_detail_active(&mut self) {
+        let Some(detail) = self.detail.as_ref() else {
+            return;
+        };
+        let id = detail.id.clone();
+        let running = self.active.contains(&id);
+        let child_status: Vec<bool> = detail
+            .children
+            .iter()
+            .map(|(child, _)| self.active.contains(&child.id))
+            .collect();
+        if let Some(detail) = self.detail.as_mut() {
+            let detail = Arc::make_mut(detail);
+            detail.running = running;
+            if running {
+                if detail.running_since.is_none() {
+                    detail.running_since = detail.info.as_ref().and_then(|i| i.busy);
+                }
+            } else {
+                detail.running_since = None;
+            }
+            for ((_, active), value) in detail.children.iter_mut().zip(child_status) {
+                *active = value;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn descendant_chain_is_detected() {
+        let mut shared = Shared::default();
+        shared.parents.insert("child".into(), "parent".into());
+        shared.parents.insert("grandchild".into(), "child".into());
+
+        assert!(shared.is_descendant("child", "parent"));
+        assert!(shared.is_descendant("grandchild", "parent"));
+        assert!(!shared.is_descendant("parent", "child"));
+        assert!(!shared.is_descendant("parent", "parent"));
+    }
+
+    #[test]
+    fn pending_permissions_are_aggregated_for_the_subtree() {
+        let mut shared = Shared::default();
+        shared.parents.insert("child".into(), "parent".into());
+        shared.pending_permissions.insert(
+            "parent".into(),
+            vec![PermissionReq {
+                id: "p1".into(),
+                action: "shell".into(),
+                resources: vec![],
+                message: None,
+            }],
+        );
+        shared.pending_permissions.insert(
+            "child".into(),
+            vec![PermissionReq {
+                id: "p2".into(),
+                action: "edit".into(),
+                resources: vec![],
+                message: None,
+            }],
+        );
+
+        assert_eq!(shared.pending_permission_count("parent"), 2);
+        assert_eq!(shared.pending_permission_count("child"), 1);
+    }
+}

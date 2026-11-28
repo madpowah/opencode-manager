@@ -1,0 +1,469 @@
+//! Traductions de l'interface (français / anglais).
+//!
+//! Les chaînes françaises servent de clés. `tr!` renvoie la version anglaise
+//! quand la langue active est l'anglais, sinon la chaîne française.
+
+use std::collections::HashMap;
+use std::fmt::Display;
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Language {
+    #[default]
+    Fr,
+    En,
+}
+
+impl Language {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Fr => "Français",
+            Self::En => "English",
+        }
+    }
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+pub fn language() -> Language {
+    match CURRENT.load(Ordering::Relaxed) {
+        1 => Language::En,
+        _ => Language::Fr,
+    }
+}
+
+pub fn set_language(language: Language) {
+    CURRENT.store(
+        match language {
+            Language::Fr => 0,
+            Language::En => 1,
+        },
+        Ordering::Relaxed,
+    );
+}
+
+static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+    [
+        // --- Barre supérieure -------------------------------------------------
+        ("Tableau de bord", "Dashboard"),
+        ("←  Tableau de bord", "←  Dashboard"),
+        ("Connecté", "Connected"),
+        ("Hors ligne", "Offline"),
+        ("•  temps réel", "•  live"),
+        ("temps réel", "live"),
+        ("{}\nFlux temps réel : {}", "{}\nLive stream: {}"),
+        ("URL inconnue", "Unknown URL"),
+        ("connecté", "connected"),
+        ("déconnecté", "disconnected"),
+        ("thème {} · {}", "theme {} · {}"),
+        (
+            "Configuration OpenCode CLI : {}\nMode demandé : {}\nThème chargé : {}\nFichier de thème : {}",
+            "OpenCode CLI configuration: {}\nRequested mode: {}\nLoaded theme: {}\nTheme file: {}",
+        ),
+        ("+  Nouvelle", "+  New"),
+        ("Créer une nouvelle session OpenCode", "Create a new OpenCode session"),
+        ("Suivre", "Follow"),
+        ("Suivre une session existante", "Follow an existing session"),
+        ("Rafraîchir", "Refresh"),
+        (
+            "Recharger l'état de toutes les sessions",
+            "Reload all session states",
+        ),
+        ("{} en attente", "{} waiting"),
+        ("Paramètres", "Settings"),
+        ("Réglages", "Settings"),
+        // --- Tableau de bord --------------------------------------------------
+        ("Sessions suivies", "Tracked sessions"),
+        ("{} en cours", "{} running"),
+        ("{} inactive(s)", "{} inactive"),
+        ("synchronisation…", "syncing…"),
+        ("synchronisé {}", "synced {}"),
+        ("Aucune session suivie", "No tracked sessions"),
+        (
+            "Choisis une ou plusieurs sessions OpenCode à surveiller. Tu pourras voir leur état, leurs sous-agents et leur contexte en un coup d'œil.",
+            "Choose one or more OpenCode sessions to monitor. See their status, subagents and context at a glance.",
+        ),
+        ("+  Nouvelle session", "+  New session"),
+        (
+            "Le service OpenCode n'est pas joignable. Lance `opencode` puis clique sur Réessayer.",
+            "The OpenCode service is unreachable. Start `opencode`, then click Retry.",
+        ),
+        ("Réessayer la connexion", "Retry connection"),
+        ("Réessayer", "Retry"),
+        // --- Cartes -----------------------------------------------------------
+        ("Sous-agents", "Subagents"),
+        ("aucun", "none"),
+        ("{} actif{} · {} au total", "{} active · {} total"),
+        ("Contexte", "Context"),
+        ("depuis {}", "for {}"),
+        ("session supprimée", "session deleted"),
+        ("terminée · non consultée", "finished · unread"),
+        ("activité {}", "activity {}"),
+        ("tentative {} · {}", "attempt {} · {}"),
+        ("Ne plus suivre cette session", "Stop following this session"),
+        ("SUPPRIMÉE", "DELETED"),
+        ("ACTION REQUISE", "ACTION REQUIRED"),
+        ("EN COURS", "RUNNING"),
+        ("NOUVELLE TENTATIVE", "RETRYING"),
+        ("ÉCHEC", "FAILED"),
+        ("INTERROMPU", "INTERRUPTED"),
+        ("TERMINÉE", "FINISHED"),
+        ("INACTIVE", "INACTIVE"),
+        ("{} PERM.", "{} PERM."),
+        // --- Vue détaillée ----------------------------------------------------
+        ("SESSION", "SESSION"),
+        ("En cours depuis {}", "Running for {}"),
+        ("Interrompre l'exécution", "Interrupt execution"),
+        ("×  Ne plus suivre cette session", "×  Stop following this session"),
+        ("CONTEXTE", "CONTEXT"),
+        ("DÉTAILS", "DETAILS"),
+        ("Titre", "Title"),
+        ("Répertoire", "Directory"),
+        ("Agent", "Agent"),
+        ("Modèle", "Model"),
+        ("Créée", "Created"),
+        ("Coût", "Cost"),
+        ("Session", "Session"),
+        ("ID copiable avec Ctrl+C", "ID can be copied with Ctrl+C"),
+        ("SOUS-AGENTS ({})", "SUBAGENTS ({})"),
+        (
+            "! {} permission(s) en attente (dont {} via sous-agent)",
+            "! {} permission request(s) pending ({} via subagent)",
+        ),
+        (
+            "! {} permission(s) en attente",
+            "! {} permission request(s) pending",
+        ),
+        (
+            "Session introuvable côté OpenCode.",
+            "Session not found in OpenCode.",
+        ),
+        ("Changer de modèle", "Change model"),
+        ("Ouvrir cette sous-session", "Open this subagent session"),
+        ("HORS LIGNE", "OFFLINE"),
+        ("Hors ligne", "Offline"),
+        ("Chargement de la session…", "Loading session…"),
+        (
+            "Les 150 derniers messages sont affichés.",
+            "Showing the latest 150 messages.",
+        ),
+        ("Réflexion en cours…", "Thinking…"),
+        ("L'agent travaille…", "Agent is working…"),
+        (
+            "Aucun message dans cette session.",
+            "No messages in this session.",
+        ),
+        ("Assistant", "Assistant"),
+        ("Vous", "You"),
+        ("Réflexion", "Reasoning"),
+        ("Entrée", "Input"),
+        ("[fichier] {}", "[file] {}"),
+        ("Sortie", "Output"),
+        ("Erreur : {}", "Error: {}"),
+        ("Erreur", "Error"),
+        ("{} fichier(s) joint(s)", "{} attachment(s)"),
+        ("Compaction du contexte · {}", "Context compaction · {}"),
+        ("outil", "tool"),
+        ("en cours", "running"),
+        ("terminé", "done"),
+        ("erreur", "error"),
+        ("préparation", "preparing"),
+        ("inconnu", "unknown"),
+        ("Permission demandée : {}", "Permission requested: {}"),
+        ("… et {} autre(s) ressource(s)", "… and {} more resource(s)"),
+        ("Autoriser une fois", "Allow once"),
+        ("Toujours autoriser", "Always allow"),
+        ("Refuser", "Deny"),
+        (
+            "… et {} autre(s) demande(s) de permission",
+            "… and {} more permission request(s)",
+        ),
+        (
+            "! {} action(s) requise(s) dans un sous-agent. Ouvre-le depuis le panneau de droite pour répondre.",
+            "! {} action(s) required in a subagent. Open it from the right panel to respond.",
+        ),
+        (
+            "Écrire un message…  (Ctrl+Entrée pour envoyer)",
+            "Write a message…  (Ctrl+Enter to send)",
+        ),
+        ("Envoyer", "Send"),
+        ("Interrompre", "Interrupt"),
+        ("Ctrl+Entrée", "Ctrl+Enter"),
+        // --- Sélecteur de sessions -------------------------------------------
+        ("Suivre une session", "Follow a session"),
+        (
+            "Rechercher un titre, un dossier, un ID…",
+            "Search a title, directory, ID…",
+        ),
+        ("Inclure les sous-agents", "Include subagents"),
+        ("SUIVIE", "TRACKED"),
+        ("Aucune session ne correspond.", "No session matches."),
+        ("échec", "failed"),
+        ("interrompu", "interrupted"),
+        ("inactive", "inactive"),
+        // --- Confirmation -----------------------------------------------------
+        (
+            "Ne plus suivre cette session ?",
+            "Stop following this session?",
+        ),
+        (
+            "La session continue de tourner dans OpenCode. Elle disparaîtra simplement de ton tableau de bord.",
+            "The session keeps running in OpenCode. It will simply disappear from your dashboard.",
+        ),
+        ("Ne plus suivre", "Stop following"),
+        ("Annuler", "Cancel"),
+        // --- Création ---------------------------------------------------------
+        ("Nouvelle session", "New session"),
+        (
+            "Une nouvelle session OpenCode sera créée dans le répertoire choisi, puis ajoutée au tableau de bord.",
+            "A new OpenCode session will be created in the selected directory and added to the dashboard.",
+        ),
+        ("RÉPERTOIRE DE TRAVAIL", "WORKING DIRECTORY"),
+        ("/chemin/absolu/du/projet", "/absolute/path/to/project"),
+        ("Parcourir…", "Browse…"),
+        ("MODÈLE", "MODEL"),
+        ("Défaut OpenCode", "OpenCode default"),
+        (
+            "Défaut global : {} — le défaut du projet choisi reste prioritaire.",
+            "Global default: {} — the selected project's default takes precedence.",
+        ),
+        ("Chargement des modèles…", "Loading models…"),
+        ("Créer la session", "Create session"),
+        ("Création en cours…", "Creating…"),
+        // --- Navigateur de dossiers ------------------------------------------
+        ("Choisir un répertoire", "Choose a directory"),
+        ("/chemin/absolu", "/absolute/path"),
+        ("Aller", "Go"),
+        ("Maison", "Home"),
+        ("Racine", "Root"),
+        ("Dossiers cachés", "Hidden folders"),
+        ("Lecture du répertoire…", "Reading directory…"),
+        ("Aucun sous-dossier.", "No subfolders."),
+        ("Chargement…", "Loading…"),
+        ("Choisir ce dossier", "Choose this folder"),
+        // --- Sélecteur de modèle ---------------------------------------------
+        ("Choisir un modèle", "Choose a model"),
+        (
+            "Rechercher un modèle, un provider…",
+            "Search a model, provider…",
+        ),
+        (
+            "Modèle par défaut du répertoire de création, recommandé.",
+            "Default model for the creation directory, recommended.",
+        ),
+        ("Modèle actuel : {}", "Current model: {}"),
+        (
+            "OpenCode choisit le modèle par défaut du projet",
+            "OpenCode picks the project's default model",
+        ),
+        ("Aucun modèle ne correspond.", "No model matches."),
+        ("ACTUEL", "CURRENT"),
+        // --- Paramètres -------------------------------------------------------
+        ("Langue", "Language"),
+        ("Français", "French"),
+        ("English", "English"),
+        (
+            "D'autres options seront ajoutées prochainement.",
+            "More options coming soon.",
+        ),
+        ("Fermer", "Close"),
+        ("Version", "Version"),
+        ("Thème", "Theme"),
+        // --- Erreurs / moteur -------------------------------------------------
+        ("Service OpenCode non connecté.", "OpenCode service is not connected."),
+        (
+            "Connexion au service OpenCode perdue : {}",
+            "Lost connection to the OpenCode service: {}",
+        ),
+        (
+            "Service OpenCode injoignable ({}) : {}",
+            "OpenCode service unreachable ({}): {}",
+        ),
+        ("nouvelle tentative", "retrying"),
+        (
+            "OPENCODE_URL est défini mais OPENCODE_PASSWORD manque",
+            "OPENCODE_URL is set but OPENCODE_PASSWORD is missing",
+        ),
+        (
+            "service OpenCode introuvable ({}). Lance `opencode` une première fois. ({})",
+            "OpenCode service not found ({}). Run `opencode` once. ({})",
+        ),
+        ("{} invalide: {}", "{} invalid: {}"),
+        ("champ `url` absent de {}", "`url` field missing from {}"),
+        (
+            "champ `password` absent de {}",
+            "`password` field missing from {}",
+        ),
+        ("réponse JSON invalide: {}", "invalid JSON response: {}"),
+        (
+            "le flux d'événements a été refusé",
+            "the event stream was refused",
+        ),
+        (
+            "réponse de création de session invalide",
+            "invalid session creation response",
+        ),
+        ("modèle inconnu", "unknown model"),
+        ("action inconnue", "unknown action"),
+        ("agent ?", "agent?"),
+        ("à l'instant", "just now"),
+        ("il y a {}", "{} ago"),
+        // --- Paramètres / divers ---------------------------------------------
+        ("Les sessions suivies sont enregistrées localement.", "Tracked sessions are stored locally."),
+    ]
+    .into_iter()
+    .collect()
+});
+
+pub fn tr(fr: &'static str) -> &'static str {
+    if language() == Language::En {
+        match EN.get(fr) {
+            Some(value) => value,
+            None => {
+                #[cfg(debug_assertions)]
+                eprintln!("[i18n] traduction anglaise manquante : {fr:?}");
+                fr
+            }
+        }
+    } else {
+        fr
+    }
+}
+
+/// Traduit un gabarit puis remplace ses `{}` par les arguments, dans l'ordre.
+pub fn trf(template: &'static str, args: &[&dyn Display]) -> String {
+    render_template(tr(template), args)
+}
+
+fn render_template(template: &str, args: &[&dyn Display]) -> String {
+    let mut out = String::with_capacity(template.len() + 16);
+    let mut chars = template.chars().peekable();
+    let mut args = args.iter();
+    while let Some(c) = chars.next() {
+        match c {
+            '{' if chars.peek() == Some(&'{') => {
+                chars.next();
+                out.push('{');
+            }
+            '{' if chars.peek() == Some(&'}') => {
+                chars.next();
+                match args.next() {
+                    Some(value) => out.push_str(&value.to_string()),
+                    None => out.push_str("{}"),
+                }
+            }
+            '}' if chars.peek() == Some(&'}') => {
+                chars.next();
+                out.push('}');
+            }
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[macro_export]
+macro_rules! tr {
+    ($s:literal $(,)?) => {
+        $crate::i18n::tr($s)
+    };
+    ($s:literal, $($arg:expr),+ $(,)?) => {
+        $crate::i18n::trf($s, &[$(&$arg as &dyn std::fmt::Display),+])
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_positional_placeholders() {
+        assert_eq!(
+            render_template("{} sessions, {} running", &[&3, &1]),
+            "3 sessions, 1 running"
+        );
+        assert_eq!(render_template("literal {{ok}}", &[]), "literal {ok}");
+    }
+
+    fn extract_tr_literals(source: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut rest = source;
+        while let Some(index) = rest.find("tr!(") {
+            rest = &rest[index + 4..];
+            let trimmed = rest.trim_start();
+            if !trimmed.starts_with('"') {
+                continue;
+            }
+            let mut chars = trimmed[1..].chars();
+            let mut raw = String::new();
+            let mut escaped = false;
+            for c in chars.by_ref() {
+                if escaped {
+                    raw.push('\\');
+                    raw.push(c);
+                    escaped = false;
+                } else if c == '\\' {
+                    escaped = true;
+                } else if c == '"' {
+                    break;
+                } else {
+                    raw.push(c);
+                }
+            }
+            out.push(unescape(&raw));
+        }
+        out
+    }
+
+    fn unescape(raw: &str) -> String {
+        let mut out = String::new();
+        let mut chars = raw.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('r') => out.push('\r'),
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn all_tr_keys_have_an_english_translation() {
+        let sources = [
+            ("ui", include_str!("ui/mod.rs")),
+            ("engine", include_str!("engine.rs")),
+            ("api", include_str!("api.rs")),
+            ("model", include_str!("model.rs")),
+        ];
+        let mut missing = Vec::new();
+        for (name, source) in sources {
+            for key in extract_tr_literals(source) {
+                if !EN.contains_key(key.as_str()) {
+                    missing.push(format!("{name}: {key:?}"));
+                }
+            }
+        }
+        missing.sort();
+        missing.dedup();
+        assert!(missing.is_empty(), "traductions manquantes : {missing:#?}");
+    }
+
+    #[test]
+    fn table_is_not_empty() {
+        assert!(EN.len() > 100);
+        assert_eq!(EN.get("Sessions suivies"), Some(&"Tracked sessions"));
+    }
+}
