@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
+use crate::remote::{ConnectionConfig, RemoteConfig};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -15,6 +16,10 @@ pub struct Config {
     pub last_directory: Option<String>,
     #[serde(default)]
     pub language: Option<Language>,
+    #[serde(default)]
+    pub connection: Option<ConnectionConfig>,
+    #[serde(default)]
+    pub last_remote: Option<RemoteConfig>,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -62,6 +67,11 @@ pub fn save(cfg: &Config) {
             if let Err(err) = fs::write(&tmp, bytes) {
                 eprintln!("[config] écriture impossible: {err}");
                 return;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
             }
             if let Err(err) = fs::rename(&tmp, &path) {
                 eprintln!("[config] renommage impossible: {err}");

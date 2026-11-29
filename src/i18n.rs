@@ -262,6 +262,82 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ),
         ("Aucun modèle ne correspond.", "No model matches."),
         ("ACTUEL", "CURRENT"),
+        // --- Connexion --------------------------------------------------------
+        ("hôte ou IP", "hostname or IP"),
+        ("hôte SSH manquant", "missing SSH host"),
+        ("utilisateur SSH manquant", "missing SSH user"),
+        ("port SSH invalide", "invalid SSH port"),
+        ("chemin de clé SSH manquant", "missing SSH key path"),
+        ("mot de passe SSH manquant", "missing SSH password"),
+        ("connexion SSH à {}", "SSH connection to {}"),
+        (
+            "authentification SSH refusée pour {}",
+            "SSH authentication refused for {}",
+        ),
+        ("chargement de la clé SSH {}", "loading SSH key {}"),
+        (
+            "URL du service distant invalide : {}",
+            "invalid remote service URL: {}",
+        ),
+        (
+            "port du service distant introuvable",
+            "remote service port not found",
+        ),
+        (
+            "ouverture du tunnel local impossible",
+            "could not open local tunnel",
+        ),
+        (
+            "service.json distant illisible ou invalide",
+            "remote service.json unreadable or invalid",
+        ),
+        (
+            "champ `url` absent du service distant",
+            "`url` field missing from remote service",
+        ),
+        (
+            "champ `password` absent du service distant",
+            "`password` field missing from remote service",
+        ),
+        (
+            "ouverture du canal SSH impossible",
+            "could not open SSH channel",
+        ),
+        (
+            "exécution de la commande distante impossible",
+            "could not run remote command",
+        ),
+        (
+            "commande distante échouée : {}",
+            "remote command failed: {}",
+        ),
+        (
+            "délai de connexion SSH dépassé",
+            "SSH connection timed out",
+        ),
+        ("Connexion", "Connection"),
+        ("Local", "Local"),
+        ("Distant (SSH)", "Remote (SSH)"),
+        ("Hôte", "Host"),
+        ("Port", "Port"),
+        ("Utilisateur", "User"),
+        ("Authentification", "Authentication"),
+        ("Clé privée", "Private key"),
+        ("Mot de passe", "Password"),
+        ("Phrase de passe", "Passphrase"),
+        ("Fichier service distant", "Remote service file"),
+        ("Appliquer et se connecter", "Apply and connect"),
+        ("Connexion SSH…", "Connecting over SSH…"),
+        ("Erreur de connexion", "Connection error"),
+        ("Connecté à {}", "Connected to {}"),
+        (
+            "La clé d'hôte est vérifiée via ~/.ssh/known_hosts (TOFU).",
+            "The host key is verified via ~/.ssh/known_hosts (TOFU).",
+        ),
+        (
+            "Le mot de passe SSH est stocké dans le fichier de configuration local (chmod 600).",
+            "The SSH password is stored in the local config file (chmod 600).",
+        ),
         // --- Paramètres -------------------------------------------------------
         ("Langue", "Language"),
         ("Français", "French"),
@@ -284,6 +360,7 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
             "OpenCode service unreachable ({}): {}",
         ),
         ("nouvelle tentative", "retrying"),
+        ("Tunnel SSH interrompu.", "SSH tunnel interrupted."),
         (
             "OPENCODE_URL est défini mais OPENCODE_PASSWORD manque",
             "OPENCODE_URL is set but OPENCODE_PASSWORD is missing",

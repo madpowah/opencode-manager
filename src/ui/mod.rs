@@ -18,6 +18,7 @@ use crate::model::{
     ModelInfo, ModelRef, PermissionReq, SessionInfo, compact_json, format_ago, format_duration,
     format_tokens, now_ms, truncate_chars,
 };
+use crate::remote::{ConnectionConfig, RemoteAuth, RemoteConfig};
 use crate::state::{Detail, Shared, Tracked};
 use crate::theme::{global as cli_theme, pal, tint};
 use crate::tr;
@@ -61,6 +62,12 @@ struct Snapshot {
     create_error: Option<String>,
     last_directory: Option<String>,
     language: Language,
+    connection: ConnectionConfig,
+    last_remote: Option<RemoteConfig>,
+    remote_connected: bool,
+    remote_label: Option<String>,
+    remote_connecting: bool,
+    remote_error: Option<String>,
 }
 
 #[derive(Clone)]
@@ -94,6 +101,8 @@ pub struct ManagerApp {
     dir_show_hidden: bool,
     model_picker: Option<ModelPicker>,
     settings_open: bool,
+    settings_use_remote: bool,
+    settings_remote: RemoteConfig,
 }
 
 impl ManagerApp {
@@ -133,6 +142,8 @@ impl ManagerApp {
             dir_show_hidden: false,
             model_picker: None,
             settings_open: false,
+            settings_use_remote: false,
+            settings_remote: RemoteConfig::default(),
         }
     }
 
@@ -158,6 +169,15 @@ impl ManagerApp {
             sh.create_error = None;
         }
         self.send(Command::RefreshModels);
+    }
+
+    fn open_settings(&mut self, snap: &Snapshot) {
+        self.settings_use_remote = snap.connection.is_remote();
+        self.settings_remote = match &snap.connection {
+            ConnectionConfig::Remote(remote) => remote.clone(),
+            ConnectionConfig::Local => snap.last_remote.clone().unwrap_or_default(),
+        };
+        self.settings_open = true;
     }
 
     fn open_model_picker(&mut self, session_id: &str) {
@@ -232,6 +252,12 @@ impl ManagerApp {
             create_error: sh.create_error.clone(),
             last_directory: sh.last_directory.clone(),
             language: sh.language,
+            connection: sh.connection.clone(),
+            last_remote: sh.last_remote.clone(),
+            remote_connected: sh.remote_connected,
+            remote_label: sh.remote_label.clone(),
+            remote_connecting: sh.remote_connecting,
+            remote_error: sh.remote_error.clone(),
         }
     }
 }
@@ -347,6 +373,11 @@ impl ManagerApp {
 
                     ui.add_space(12.0);
                     connection_pill(ui, snap);
+                    if snap.remote_connecting {
+                        pill(ui, "SSH…", pal().amber);
+                    } else if snap.remote_connected {
+                        pill(ui, "SSH", pal().accent);
+                    }
                     if snap.waiting_count > 0 {
                         ui.add_space(6.0);
                         pill(
@@ -405,7 +436,7 @@ impl ManagerApp {
                             .on_hover_text(tr!("Paramètres"))
                             .clicked()
                         {
-                            self.settings_open = true;
+                            self.open_settings(snap);
                         }
                     });
                 });
@@ -1791,7 +1822,7 @@ impl ManagerApp {
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(430.0)
+            .default_width(600.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .frame(
                 Frame::new()
@@ -1801,64 +1832,280 @@ impl ManagerApp {
                     .stroke(Stroke::new(1.0, pal().border)),
             )
             .show(ctx, |ui| {
-                ui.set_width(390.0);
-                ui.label(
-                    RichText::new(tr!("Langue"))
-                        .size(11.0)
-                        .strong()
-                        .color(pal().faint),
-                );
-                ui.add_space(6.0);
-                ui.radio_value(
-                    &mut language,
-                    Language::Fr,
-                    crate::i18n::tr(Language::Fr.label()),
-                );
-                ui.radio_value(
-                    &mut language,
-                    Language::En,
-                    crate::i18n::tr(Language::En.label()),
-                );
+                ScrollArea::vertical()
+                    .id_salt("settings_scroll")
+                    .auto_shrink([false, false])
+                    .max_height(620.0)
+                    .show(ui, |ui| {
+                        ui.set_width(560.0);
 
-                ui.add_space(12.0);
+                        // --- Connexion -------------------------------------
+                        ui.label(
+                            RichText::new(tr!("Connexion"))
+                                .size(11.0)
+                                .strong()
+                                .color(pal().faint),
+                        );
+                        ui.add_space(6.0);
+                        ui.radio_value(&mut self.settings_use_remote, false, tr!("Local"));
+                        ui.radio_value(
+                            &mut self.settings_use_remote,
+                            true,
+                            tr!("Distant (SSH)"),
+                        );
+
+                        if self.settings_use_remote {
+                            let remote = &mut self.settings_remote;
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.label(tr!("Hôte"));
+                                ui.add(
+                                    TextEdit::singleline(&mut remote.host)
+                                        .hint_text(tr!("hôte ou IP"))
+                                        .desired_width(240.0),
+                                );
+                                ui.label(tr!("Port"));
+                                ui.add(
+                                    egui::DragValue::new(&mut remote.port)
+                                        .range(1..=65535),
+                                );
+                            });
+                            ui.horizontal(|ui| {
+                                ui.label(tr!("Utilisateur"));
+                                ui.add(
+                                    TextEdit::singleline(&mut remote.user)
+                                        .desired_width(240.0),
+                                );
+                            });
+
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(tr!("Authentification"))
+                                    .size(10.0)
+                                    .color(pal().faint),
+                            );
+                            let is_key = matches!(remote.auth, RemoteAuth::Key { .. });
+                            let mut key_auth = is_key;
+                            ui.radio_value(&mut key_auth, true, tr!("Clé privée"));
+                            ui.radio_value(&mut key_auth, false, tr!("Mot de passe"));
+                            if key_auth != is_key {
+                                remote.auth = if key_auth {
+                                    RemoteAuth::Key {
+                                        path: "~/.ssh/id_ed25519".to_string(),
+                                        passphrase: None,
+                                    }
+                                } else {
+                                    RemoteAuth::Password {
+                                        password: String::new(),
+                                    }
+                                };
+                            }
+
+                            match &mut remote.auth {
+                                RemoteAuth::Key { path, passphrase } => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(tr!("Clé privée"));
+                                        ui.add(
+                                            TextEdit::singleline(path)
+                                                .hint_text("~/.ssh/id_ed25519")
+                                                .desired_width(330.0),
+                                        );
+                                    });
+                                    let mut pass = passphrase.clone().unwrap_or_default();
+                                    ui.horizontal(|ui| {
+                                        ui.label(tr!("Phrase de passe"));
+                                        if ui
+                                            .add(
+                                                TextEdit::singleline(&mut pass)
+                                                    .password(true)
+                                                    .desired_width(300.0),
+                                            )
+                                            .changed()
+                                        {
+                                            *passphrase = if pass.is_empty() {
+                                                None
+                                            } else {
+                                                Some(pass)
+                                            };
+                                        }
+                                    });
+                                }
+                                RemoteAuth::Password { password } => {
+                                    ui.horizontal(|ui| {
+                                        ui.label(tr!("Mot de passe"));
+                                        ui.add(
+                                            TextEdit::singleline(password)
+                                                .password(true)
+                                                .desired_width(330.0),
+                                        );
+                                    });
+                                }
+                            }
+
+                            ui.add_space(4.0);
+                            let mut service_file =
+                                remote.service_file.clone().unwrap_or_default();
+                            ui.horizontal(|ui| {
+                                ui.label(tr!("Fichier service distant"));
+                                if ui
+                                    .add(
+                                        TextEdit::singleline(&mut service_file)
+                                            .hint_text("auto")
+                                            .desired_width(330.0),
+                                    )
+                                    .changed()
+                                {
+                                    remote.service_file = if service_file.trim().is_empty() {
+                                        None
+                                    } else {
+                                        Some(service_file)
+                                    };
+                                }
+                            });
+                            ui.label(
+                                RichText::new(tr!(
+                                    "La clé d'hôte est vérifiée via ~/.ssh/known_hosts (TOFU)."
+                                ))
+                                .size(10.0)
+                                .color(pal().faint),
+                            );
+                            ui.label(
+                                RichText::new(tr!(
+                                    "Le mot de passe SSH est stocké dans le fichier de configuration local (chmod 600)."
+                                ))
+                                .size(10.0)
+                                .color(pal().faint),
+                            );
+
+                            if snap.remote_connecting {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new(tr!("Connexion SSH…"))
+                                            .size(11.0)
+                                            .color(pal().muted),
+                                    );
+                                });
+                            }
+                            if let Some(err) = &snap.remote_error {
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{} {}",
+                                        tr!("Erreur de connexion"),
+                                        err
+                                    ))
+                                    .size(10.5)
+                                    .color(pal().red),
+                                );
+                            } else if snap.remote_connected
+                                && let Some(label) = &snap.remote_label
+                            {
+                                ui.label(
+                                    RichText::new(tr!("Connecté à {}", label))
+                                        .size(10.5)
+                                        .color(pal().green),
+                                );
+                            }
+                        }
+
+                        let connection = if self.settings_use_remote {
+                            ConnectionConfig::Remote(self.settings_remote.clone())
+                        } else {
+                            ConnectionConfig::Local
+                        };
+                        let can_apply = !snap.remote_connecting
+                            && (!self.settings_use_remote
+                                || (!self.settings_remote.host.trim().is_empty()
+                                    && !self.settings_remote.user.trim().is_empty()));
+                        ui.add_space(8.0);
+                        if ui
+                            .add_enabled(
+                                can_apply,
+                                primary_button(tr!("Appliquer et se connecter")),
+                            )
+                            .clicked()
+                        {
+                            self.send(Command::ApplyConnection(connection));
+                        }
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(10.0);
+
+                        // --- Langue ----------------------------------------
+                        ui.label(
+                            RichText::new(tr!("Langue"))
+                                .size(11.0)
+                                .strong()
+                                .color(pal().faint),
+                        );
+                        ui.add_space(6.0);
+                        ui.radio_value(
+                            &mut language,
+                            Language::Fr,
+                            crate::i18n::tr(Language::Fr.label()),
+                        );
+                        ui.radio_value(
+                            &mut language,
+                            Language::En,
+                            crate::i18n::tr(Language::En.label()),
+                        );
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(Button::new(
+                                    RichText::new(tr!("Rafraîchir")).size(12.0),
+                                ))
+                                .on_hover_text(tr!(
+                                    "Recharger l'état de toutes les sessions"
+                                ))
+                                .clicked()
+                            {
+                                self.send(Command::RefreshAll);
+                            }
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} {}",
+                                    tr!("Version"),
+                                    env!("CARGO_PKG_VERSION")
+                                ))
+                                .size(10.5)
+                                .color(pal().faint),
+                            );
+                        });
+                        ui.add_space(8.0);
+                        ui.label(
+                            RichText::new(tr!("Thème"))
+                                .size(11.0)
+                                .strong()
+                                .color(pal().faint),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "{} · {}",
+                                cli_theme().name,
+                                if cli_theme().dark { "dark" } else { "light" }
+                            ))
+                            .size(11.5)
+                            .color(pal().text),
+                        );
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(tr!(
+                                "D'autres options seront ajoutées prochainement."
+                            ))
+                            .size(11.0)
+                            .color(pal().muted),
+                        );
+                    });
+
+                ui.add_space(10.0);
                 ui.separator();
-                ui.add_space(10.0);
-                if ui
-                    .add(Button::new(RichText::new(tr!("Rafraîchir")).size(12.0)))
-                    .on_hover_text(tr!("Recharger l'état de toutes les sessions"))
-                    .clicked()
-                {
-                    self.send(Command::RefreshAll);
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new(tr!("Thème"))
-                        .size(11.0)
-                        .strong()
-                        .color(pal().faint),
-                );
-                ui.label(
-                    RichText::new(format!(
-                        "{} · {}",
-                        cli_theme().name,
-                        if cli_theme().dark { "dark" } else { "light" }
-                    ))
-                    .size(11.5)
-                    .color(pal().text),
-                );
-                ui.label(
-                    RichText::new(format!("{} {}", tr!("Version"), env!("CARGO_PKG_VERSION")))
-                        .size(10.5)
-                        .color(pal().faint),
-                );
-
-                ui.add_space(12.0);
-                ui.label(
-                    RichText::new(tr!("D'autres options seront ajoutées prochainement."))
-                        .size(11.0)
-                        .color(pal().muted),
-                );
-                ui.add_space(14.0);
+                ui.add_space(8.0);
                 if ui.button(tr!("Fermer")).clicked() {
                     close = true;
                 }
@@ -2202,13 +2449,16 @@ fn connection_pill(ui: &mut Ui, snap: &Snapshot) {
                 }
             });
         });
+    let endpoint = if let Some(label) = &snap.remote_label {
+        format!("SSH {label}")
+    } else if snap.service_url.is_empty() {
+        tr!("URL inconnue").to_string()
+    } else {
+        snap.service_url.clone()
+    };
     response.response.on_hover_text(tr!(
         "{}\nFlux temps réel : {}",
-        if snap.service_url.is_empty() {
-            tr!("URL inconnue")
-        } else {
-            &snap.service_url
-        },
+        endpoint,
         if snap.live {
             tr!("connecté")
         } else {

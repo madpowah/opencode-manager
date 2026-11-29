@@ -46,6 +46,8 @@ interrompre la session.
   lancements.
 - **Reconnexion automatique** : si le service OpenCode redémarre, l'application
   retrouve le nouveau port et se reconnecte.
+- **Connexion distante SSH** : gère un service OpenCode distant via un tunnel
+  SSH, avec authentification par **clé privée** ou **mot de passe**.
 - **Français / English** : interface bilingue avec un bouton **Paramètres**
   (d'autres options y seront ajoutées).
 - **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
@@ -121,12 +123,31 @@ WAYLAND_DISPLAY= cargo run --release
 Le dernier répertoire utilisé est mémorisé dans la configuration de
 l'application.
 
-### Paramètres et langue
+### Paramètres, langue et connexion distante
 
-Le bouton **Paramètres** de la barre supérieure ouvre une fenêtre qui permet de
-choisir **Français** ou **English**. Le choix est appliqué immédiatement et
-mémorisé dans la configuration. Cette fenêtre accueillera les prochaines
-options de l'application.
+Le bouton **Paramètres** de la barre supérieure ouvre une fenêtre qui permet :
+
+- de choisir **Français** ou **English** (appliqué immédiatement et mémorisé) ;
+- de configurer la **connexion OpenCode** :
+  - **Local** : lit `~/.local/state/opencode/service.json` ;
+  - **Distant (SSH)** : hôte, port, utilisateur, authentification par clé
+    privée (chemin local + phrase de passe) ou mot de passe, chemin
+    optionnel du `service.json` distant.
+- Clique sur **Appliquer et se connecter** pour ouvrir le tunnel SSH. Le
+  service OpenCode distant doit tourner et le serveur SSH doit autoriser le
+  transfert TCP (`AllowTcpForwarding`, activé par défaut).
+
+L'application lit automatiquement le `service.json` distant pour récupérer le
+port et le mot de passe du service, puis crée un tunnel local
+`127.0.0.1:<port>` → `127.0.0.1:<port distant>`. Toutes les fonctions (chat,
+permissions, sous-agents, modèles, navigateur de dossiers, SSE) passent par ce
+tunnel.
+
+La clé d'hôte SSH est vérifiée via `~/.ssh/known_hosts` avec un premier
+enregistrement automatique (TOFU). Le mot de passe SSH est stocké dans le
+fichier de configuration local, protégé en `chmod 600`.
+
+Cette fenêtre accueillera les prochaines options de l'application.
 
 ### Changer de modèle
 
@@ -234,6 +255,9 @@ Variables utiles :
 | `OPENCODE_MANAGER_CONFIG_DIR` | Répertoire de configuration de l'application. |
 | `OPENCODE_CLI_CONFIG_CONTENT` | JSON inline fusionné sur `cli.json` (thème, etc.). |
 
+La configuration de connexion distante (`host`, `port`, `user`, méthode
+d'authentification) est enregistrée dans le même fichier.
+
 ## Structure du code
 
 ```text
@@ -242,6 +266,7 @@ src/
   api.rs       client HTTP de l'API OpenCode + découverte du service
   engine.rs    runtime Tokio, polling, flux SSE, commandes
   theme.rs     résolution du thème et de la conf OpenCode CLI
+  remote.rs    connexion SSH, découverte du service distant et tunnel TCP
   model.rs     structures de données et helpers d'affichage
   state.rs     état partagé entre le moteur et l'UI
   config.rs    persistance des sessions suivies, du répertoire et de la langue
@@ -278,8 +303,12 @@ Le moteur et l'interface communiquent via :
   fonds de code et la coloration syntaxique suivent bien le thème CLI.
 - Les images Markdown distantes sont chargées par le loader HTTP d'egui ; les
   images locales utilisent `file://` ou un chemin résolu par egui.
-- L'application est prévue pour un service OpenCode local. Elle lit le mot de
-  passe local et ne l'envoie qu'au service configuré.
+- L'application est prévue pour un service OpenCode local ou distant via SSH.
+  Elle lit le mot de passe local ou distant et ne l'envoie qu'au service
+  configuré, à travers le tunnel SSH.
+- La connexion SSH utilise une clé privée ou un mot de passe. L'agent SSH, les
+  jump hosts et l'authentification keyboard-interactive ne sont pas encore
+  gérés. Le mot de passe SSH est stocké localement (fichier `chmod 600`).
 
 ## Licence
 

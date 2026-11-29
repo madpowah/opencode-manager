@@ -5,6 +5,7 @@ mod config;
 mod engine;
 mod i18n;
 mod model;
+mod remote;
 mod state;
 mod theme;
 mod ui;
@@ -89,6 +90,12 @@ fn probe() -> eframe::Result<()> {
     println!("connecté      : {}", sh.connected);
     println!("flux SSE      : {}", sh.live);
     println!("service       : {}", sh.service_url);
+    if let Some(label) = &sh.remote_label {
+        println!("SSH           : {label}");
+    }
+    if let Some(err) = &sh.remote_error {
+        println!("SSH erreur    : {err}");
+    }
     if let Some(err) = &sh.error {
         println!("erreur        : {err}");
     }

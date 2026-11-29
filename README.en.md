@@ -41,6 +41,8 @@ a session at any time without interrupting it.
 - **Persistent tracking**: the tracked-session list survives restarts.
 - **Automatic reconnection**: if the OpenCode service restarts, the app finds
   the new port and reconnects.
+- **Remote SSH connection**: manage a remote OpenCode service through an SSH
+  tunnel, with **private key** or **password** authentication.
 - **French / English UI**: language switch in the **Settings** dialog, with
   more options to come.
 - **Diagnostic mode**: `--probe` prints connection and API status without
@@ -113,11 +115,29 @@ WAYLAND_DISPLAY= cargo run --release
 
 The last used directory is remembered in the application config.
 
-### Settings and language
+### Settings, language and remote connection
 
-The **Settings** button in the top bar opens a dialog where you can switch
-between **French** and **English**. The choice applies immediately and is
-persisted. This dialog will host future options.
+The **Settings** button in the top bar opens a dialog where you can:
+
+- switch between **French** and **English** (applied immediately and persisted);
+- configure the **OpenCode connection**:
+  - **Local**: reads `~/.local/state/opencode/service.json`;
+  - **Remote (SSH)**: host, port, user, authentication with a private key
+    (local path + passphrase) or password, optional remote `service.json` path.
+- Click **Apply and connect** to open the SSH tunnel. The remote OpenCode
+  service must be running and the SSH server must allow TCP forwarding
+  (`AllowTcpForwarding`, enabled by default).
+
+The app reads the remote `service.json` to get the service port and password,
+then creates a local tunnel `127.0.0.1:<port>` → `127.0.0.1:<remote port>`.
+All features (chat, permissions, subagents, models, directory browser, SSE) go
+through that tunnel.
+
+The SSH host key is verified via `~/.ssh/known_hosts` with automatic first-use
+recording (TOFU). The SSH password is stored in the local config file, protected
+with `chmod 600`.
+
+This dialog will host future options.
 
 ### Change model
 
@@ -218,6 +238,9 @@ Useful environment variables:
 | `OPENCODE_MANAGER_CONFIG_DIR` | Application config directory. |
 | `OPENCODE_CLI_CONFIG_CONTENT` | Inline JSON merged over `cli.json` (theme, etc.). |
 
+The remote connection settings (`host`, `port`, `user`, authentication method)
+are saved in the same file.
+
 ## Code structure
 
 ```text
@@ -226,6 +249,7 @@ src/
   api.rs       OpenCode HTTP client + service discovery
   engine.rs    Tokio runtime, polling, SSE stream, commands
   theme.rs     OpenCode CLI theme and config resolution
+  remote.rs    SSH connection, remote service discovery and TCP tunnel
   model.rs     data structures and display helpers
   state.rs     shared state between engine and UI
   config.rs    tracked sessions, directory and language persistence
@@ -259,8 +283,12 @@ The engine and UI communicate through:
   highlighting do follow the CLI theme.
 - Remote Markdown images are loaded by egui's HTTP loader; local images use
   `file://` or a path resolved by egui.
-- The app targets a local OpenCode service. It reads the local password and
-  only sends it to the configured service.
+- The app targets a local or remote (SSH) OpenCode service. It reads the local
+  or remote password and only sends it to the configured service through the
+  SSH tunnel.
+- The SSH connection uses a private key or password. SSH agent, jump hosts and
+  keyboard-interactive authentication are not supported yet. The SSH password
+  is stored locally (file `chmod 600`).
 
 ## Roadmap
 

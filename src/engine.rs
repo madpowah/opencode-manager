@@ -7,7 +7,9 @@ use std::time::{Duration, Instant};
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use serde_json::Value;
+use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedSender};
+use tokio::task::JoinHandle;
 
 use crate::api::{Api, ApiError};
 use crate::config;
@@ -42,6 +44,7 @@ pub enum Command {
         session_id: String,
         model: ModelRef,
     },
+    ApplyConnection(crate::remote::ConnectionConfig),
     SaveConfig,
 }
 
@@ -73,15 +76,20 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                     }
                     sh.last_directory = cfg.last_directory;
                     sh.language = cfg.language.unwrap_or_default();
+                    sh.connection = cfg.connection.unwrap_or_default();
+                    sh.last_remote = cfg.last_remote;
                     crate::i18n::set_language(sh.language);
                 }
 
-                tokio::spawn(sse_supervisor(sse_shared));
+                let sse_kick = Arc::new(Notify::new());
+                tokio::spawn(sse_supervisor(sse_shared, sse_kick.clone()));
 
                 let mut api: Option<Api> = None;
+                let mut remote_tunnel: Option<JoinHandle<()>> = None;
                 let mut tick_count: u64 = 0;
                 let mut detail_last = Instant::now() - Duration::from_secs(10);
                 let mut catalog_last = Instant::now() - Duration::from_secs(60);
+                let mut last_connect_attempt = Instant::now() - Duration::from_secs(30);
 
                 let mut slow = tokio::time::interval(Duration::from_millis(2000));
                 slow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -92,12 +100,10 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                     tokio::select! {
                         cmd = rx.recv() => {
                             let Some(cmd) = cmd else { break };
-                            if api.is_none() {
-                                api = connect(&shared, &mut catalog_last).await;
-                            }
                             match cmd {
                                 Command::Retry => {
-                                    api = connect(&shared, &mut catalog_last).await;
+                                    last_connect_attempt = Instant::now();
+                                    api = connect(&shared, &mut catalog_last, &mut remote_tunnel, &sse_kick).await;
                                     if let Some(api_ref) = &api {
                                         load_models(api_ref, &shared).await;
                                         let _ = refresh_tracked(api_ref, &shared, true).await;
@@ -105,12 +111,20 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                     }
                                 }
                                 Command::RefreshAll => {
-                                    let failed = if let Some(api_ref) = &api {
-                                        refresh_tracked(api_ref, &shared, true).await.is_err()
-                                    } else {
-                                        false
-                                    };
-                                    if failed {
+                                    let mut failure = None;
+                                    if let Some(api_ref) = &api
+                                        && let Err(err) =
+                                            refresh_tracked(api_ref, &shared, true).await
+                                    {
+                                        failure = Some(err.to_string());
+                                    }
+                                    if let Some(err) = failure {
+                                        reset_connection(
+                                            &shared,
+                                            &mut remote_tunnel,
+                                            &sse_kick,
+                                            crate::tr!("Connexion au service OpenCode perdue : {}", err),
+                                        );
                                         api = None;
                                     }
                                 }
@@ -272,6 +286,36 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                 Command::SaveConfig => {
                                     persist(&shared);
                                 }
+                                Command::ApplyConnection(connection) => {
+                                    {
+                                        let mut sh = shared.lock().unwrap();
+                                        if let crate::remote::ConnectionConfig::Remote(remote) = &connection {
+                                            sh.last_remote = Some(remote.clone());
+                                        }
+                                        sh.connection = connection;
+                                        sh.remote_connecting = sh.connection.is_remote();
+                                        sh.remote_error = None;
+                                        sh.error = None;
+                                    }
+                                    persist(&shared);
+                                    if let Some(task) = remote_tunnel.take() {
+                                        task.abort();
+                                    }
+                                    {
+                                        let mut sh = shared.lock().unwrap();
+                                        sh.active_api = None;
+                                        sh.api_generation = sh.api_generation.wrapping_add(1);
+                                    }
+                                    sse_kick.notify_waiters();
+                                    last_connect_attempt = Instant::now();
+                                    api = connect(
+                                        &shared,
+                                        &mut catalog_last,
+                                        &mut remote_tunnel,
+                                        &sse_kick,
+                                    )
+                                    .await;
+                                }
                                 Command::SetModel { session_id, model } => {
                                     if let Some(api_ref) = &api {
                                         match api_ref
@@ -305,17 +349,37 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
 
                         _ = slow.tick() => {
                             tick_count += 1;
-                            if api.is_none() {
-                                api = connect(&shared, &mut catalog_last).await;
+                            if remote_tunnel.as_ref().is_some_and(|task| task.is_finished()) {
+                                reset_connection(
+                                    &shared,
+                                    &mut remote_tunnel,
+                                    &sse_kick,
+                                    crate::tr!("Tunnel SSH interrompu.").to_string(),
+                                );
+                                api = None;
+                            }
+                            let auto_retry = {
+                                let sh = shared.lock().unwrap();
+                                !sh.connection.is_remote() || sh.remote_error.is_none()
+                            };
+                            if api.is_none()
+                                && auto_retry
+                                && last_connect_attempt.elapsed() >= Duration::from_secs(5)
+                            {
+                                last_connect_attempt = Instant::now();
+                                api = connect(&shared, &mut catalog_last, &mut remote_tunnel, &sse_kick).await;
                             }
                             let mut lost = false;
                             if let Some(api_ref) = &api {
                                 let heavy = tick_count.is_multiple_of(3);
                                 if let Err(err) = refresh_tracked(api_ref, &shared, heavy).await {
                                     eprintln!("[engine] rafraîchissement impossible: {err}");
-                                    let mut sh = shared.lock().unwrap();
-                                    sh.connected = false;
-                                    sh.error = Some(crate::tr!("Connexion au service OpenCode perdue : {}", err));
+                                    reset_connection(
+                                        &shared,
+                                        &mut remote_tunnel,
+                                        &sse_kick,
+                                        crate::tr!("Connexion au service OpenCode perdue : {}", err),
+                                    );
                                     lost = true;
                                 } else {
                                     if catalog_last.elapsed() > Duration::from_secs(20) {
@@ -368,42 +432,133 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
     tx
 }
 
-async fn connect(shared: &Arc<Mutex<Shared>>, catalog_last: &mut Instant) -> Option<Api> {
-    match Api::discover() {
-        Ok(api) => match api.health().await {
-            Ok(_) => {
-                {
-                    let mut sh = shared.lock().unwrap();
-                    sh.connected = true;
-                    sh.error = None;
-                    sh.service_url = api.base.clone();
-                    sh.now = now_ms();
-                }
-                load_models(&api, shared).await;
-                let _ = refresh_tracked(&api, shared, true).await;
-                refresh_catalog(&api, shared).await;
-                *catalog_last = Instant::now();
-                Some(api)
-            }
+async fn connect(
+    shared: &Arc<Mutex<Shared>>,
+    catalog_last: &mut Instant,
+    remote_tunnel: &mut Option<JoinHandle<()>>,
+    sse_kick: &Arc<Notify>,
+) -> Option<Api> {
+    if let Some(task) = remote_tunnel.take() {
+        task.abort();
+    }
+    let connection = { shared.lock().unwrap().connection.clone() };
+    {
+        let mut sh = shared.lock().unwrap();
+        sh.active_api = None;
+        sh.api_generation = sh.api_generation.wrapping_add(1);
+        sh.remote_connecting = connection.is_remote();
+        sh.remote_error = None;
+        sh.error = None;
+    }
+    sse_kick.notify_waiters();
+
+    let (api, remote_label) = match &connection {
+        crate::remote::ConnectionConfig::Local => match Api::discover() {
+            Ok(api) => (api, None),
             Err(err) => {
-                set_connection_error(
-                    shared,
-                    &crate::tr!("Service OpenCode injoignable ({}) : {}", api.base, err),
-                );
-                None
+                finish_connection(shared, sse_kick, None, Some(err.to_string()));
+                return None;
             }
         },
+        crate::remote::ConnectionConfig::Remote(config) => {
+            match crate::remote::connect(config).await {
+                Ok(conn) => {
+                    eprintln!("[ssh] tunnel {} vers {}", conn.label, conn.service_url);
+                    *remote_tunnel = Some(conn.tunnel);
+                    (conn.api, Some(conn.label))
+                }
+                Err(err) => {
+                    finish_connection(shared, sse_kick, None, Some(format!("{err:#}")));
+                    return None;
+                }
+            }
+        }
+    };
+
+    match api.health().await {
+        Ok(_) => {
+            {
+                let mut sh = shared.lock().unwrap();
+                sh.connected = true;
+                sh.error = None;
+                sh.service_url = api.base.clone();
+                sh.active_api = Some(api.clone());
+                sh.api_generation = sh.api_generation.wrapping_add(1);
+                sh.remote_connecting = false;
+                if let Some(label) = remote_label {
+                    sh.remote_connected = true;
+                    sh.remote_label = Some(label);
+                    sh.remote_error = None;
+                } else {
+                    sh.remote_connected = false;
+                    sh.remote_label = None;
+                    sh.remote_error = None;
+                }
+                sh.now = now_ms();
+            }
+            sse_kick.notify_waiters();
+            load_models(&api, shared).await;
+            let _ = refresh_tracked(&api, shared, true).await;
+            refresh_catalog(&api, shared).await;
+            *catalog_last = Instant::now();
+            Some(api)
+        }
         Err(err) => {
-            set_connection_error(shared, &err.to_string());
+            if let Some(task) = remote_tunnel.take() {
+                task.abort();
+            }
+            finish_connection(shared, sse_kick, None, Some(err.to_string()));
             None
         }
     }
 }
 
-fn set_connection_error(shared: &Arc<Mutex<Shared>>, message: &str) {
-    let mut sh = shared.lock().unwrap();
-    sh.connected = false;
-    sh.error = Some(message.to_string());
+fn reset_connection(
+    shared: &Arc<Mutex<Shared>>,
+    remote_tunnel: &mut Option<JoinHandle<()>>,
+    sse_kick: &Arc<Notify>,
+    message: String,
+) {
+    if let Some(task) = remote_tunnel.take() {
+        task.abort();
+    }
+    {
+        let mut sh = shared.lock().unwrap();
+        sh.connected = false;
+        sh.active_api = None;
+        sh.api_generation = sh.api_generation.wrapping_add(1);
+        sh.remote_connecting = false;
+        sh.remote_connected = false;
+        sh.error = Some(message.clone());
+        if sh.connection.is_remote() {
+            sh.remote_error = Some(message);
+        }
+    }
+    sse_kick.notify_waiters();
+}
+
+fn finish_connection(
+    shared: &Arc<Mutex<Shared>>,
+    sse_kick: &Arc<Notify>,
+    api: Option<Api>,
+    error: Option<String>,
+) {
+    {
+        let mut sh = shared.lock().unwrap();
+        sh.connected = false;
+        sh.active_api = api;
+        sh.api_generation = sh.api_generation.wrapping_add(1);
+        sh.remote_connecting = false;
+        sh.remote_connected = false;
+        sh.remote_label = None;
+        if let Some(error) = &error {
+            sh.error = Some(error.clone());
+            if sh.connection.is_remote() {
+                sh.remote_error = Some(error.clone());
+            }
+        }
+    }
+    sse_kick.notify_waiters();
 }
 
 fn set_detail_error(shared: &Arc<Mutex<Shared>>, id: &str, message: String) {
@@ -418,14 +573,22 @@ fn set_detail_error(shared: &Arc<Mutex<Shared>>, id: &str, message: String) {
 }
 
 fn persist(shared: &Arc<Mutex<Shared>>) {
-    let (tracked, last_directory, language) = {
+    let (tracked, last_directory, language, connection, last_remote) = {
         let sh = shared.lock().unwrap();
-        (sh.tracked_ids(), sh.last_directory.clone(), sh.language)
+        (
+            sh.tracked_ids(),
+            sh.last_directory.clone(),
+            sh.language,
+            sh.connection.clone(),
+            sh.last_remote.clone(),
+        )
     };
     let cfg = config::Config {
         tracked,
         last_directory,
         language: Some(language),
+        connection: Some(connection),
+        last_remote,
     };
     config::save(&cfg);
 }
@@ -617,21 +780,24 @@ async fn load_detail(api: &Api, shared: &Arc<Mutex<Shared>>, id: &str) -> Result
     Ok(())
 }
 
-async fn sse_supervisor(shared: Arc<Mutex<Shared>>) {
+async fn sse_supervisor(shared: Arc<Mutex<Shared>>, kick: Arc<Notify>) {
     loop {
-        let api = match Api::discover() {
-            Ok(api) => api,
-            Err(err) => {
-                shared.lock().unwrap().live = false;
-                eprintln!("[sse] découverte du service impossible: {err}");
-                tokio::time::sleep(Duration::from_secs(2)).await;
-                continue;
-            }
+        let (api, generation) = {
+            let sh = shared.lock().unwrap();
+            (sh.active_api.clone(), sh.api_generation)
+        };
+        let Some(api) = api else {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            continue;
         };
         match api.events().await {
             Ok(resp) => {
+                let still_current = { shared.lock().unwrap().api_generation == generation };
+                if !still_current {
+                    continue;
+                }
                 shared.lock().unwrap().live = true;
-                if let Err(err) = consume_events(resp, &shared).await {
+                if let Err(err) = consume_events(resp, &shared, &kick, generation).await {
                     eprintln!("[sse] flux interrompu: {err}");
                 }
                 shared.lock().unwrap().live = false;
@@ -648,28 +814,42 @@ async fn sse_supervisor(shared: Arc<Mutex<Shared>>) {
 async fn consume_events(
     resp: reqwest::Response,
     shared: &Arc<Mutex<Shared>>,
+    kick: &Notify,
+    generation: u64,
 ) -> Result<(), reqwest::Error> {
     let mut stream = resp.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
     let mut data_lines: Vec<String> = Vec::new();
+    let mut ticker = tokio::time::interval(Duration::from_secs(2));
 
-    while let Some(chunk) = stream.next().await {
-        let chunk = chunk?;
-        buffer.extend_from_slice(&chunk);
-        while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
-            let raw: Vec<u8> = buffer.drain(..=pos).collect();
-            let line = String::from_utf8_lossy(&raw);
-            let line = line.trim_end_matches(['\r', '\n']);
-            if line.is_empty() {
-                if !data_lines.is_empty() {
-                    let payload = data_lines.join("\n");
-                    data_lines.clear();
-                    if let Ok(value) = serde_json::from_str::<Value>(&payload) {
-                        handle_event(shared, &value);
+    loop {
+        tokio::select! {
+            _ = kick.notified() => return Ok(()),
+            _ = ticker.tick() => {
+                if shared.lock().unwrap().api_generation != generation {
+                    return Ok(());
+                }
+            }
+            chunk = stream.next() => {
+                let Some(chunk) = chunk else { break };
+                let chunk = chunk?;
+                buffer.extend_from_slice(&chunk);
+                while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+                    let raw: Vec<u8> = buffer.drain(..=pos).collect();
+                    let line = String::from_utf8_lossy(&raw);
+                    let line = line.trim_end_matches(['\r', '\n']);
+                    if line.is_empty() {
+                        if !data_lines.is_empty() {
+                            let payload = data_lines.join("\n");
+                            data_lines.clear();
+                            if let Ok(value) = serde_json::from_str::<Value>(&payload) {
+                                handle_event(shared, &value);
+                            }
+                        }
+                    } else if let Some(rest) = line.strip_prefix("data:") {
+                        data_lines.push(rest.trim_start().to_string());
                     }
                 }
-            } else if let Some(rest) = line.strip_prefix("data:") {
-                data_lines.push(rest.trim_start().to_string());
             }
         }
     }

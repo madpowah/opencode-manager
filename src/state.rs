@@ -5,10 +5,12 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::api::Api;
 use crate::i18n::Language;
 use crate::model::{
     FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, SessionInfo,
 };
+use crate::remote::{ConnectionConfig, RemoteConfig};
 
 #[derive(Clone, Debug, Default)]
 pub struct Tracked {
@@ -143,6 +145,14 @@ pub struct Shared {
     pub create_error: Option<String>,
     pub created_session: Option<String>,
     pub language: Language,
+    pub connection: ConnectionConfig,
+    pub last_remote: Option<RemoteConfig>,
+    pub remote_connected: bool,
+    pub remote_label: Option<String>,
+    pub remote_connecting: bool,
+    pub remote_error: Option<String>,
+    pub active_api: Option<Api>,
+    pub api_generation: u64,
 }
 
 pub struct TrackedFetch {
