@@ -6,9 +6,10 @@
 //! OpenCode. Le thème résolu sert à la fois à l'habillage de l'application et
 //! au rendu Markdown.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, LazyLock, OnceLock, RwLock};
 
 use eframe::egui::Color32;
 use serde_json::{Map, Value};
@@ -125,19 +126,67 @@ pub struct CliTheme {
     pub tm_theme: String,
 }
 
-static GLOBAL_THEME: OnceLock<CliTheme> = OnceLock::new();
+static GLOBAL_THEME: LazyLock<RwLock<Arc<CliTheme>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(CliTheme::load_with_override(None))));
 
-/// Charge le thème une seule fois pour tout le processus.
-pub fn global() -> &'static CliTheme {
-    GLOBAL_THEME.get_or_init(CliTheme::load)
+pub fn global() -> Arc<CliTheme> {
+    GLOBAL_THEME.read().unwrap().clone()
 }
 
-pub fn pal() -> &'static Palette {
-    &global().palette
+pub fn pal() -> Palette {
+    global().palette.clone()
+}
+
+/// Recharge le thème, avec un nom forcé ou `None` pour suivre la config CLI.
+pub fn load_and_set(name_override: Option<&str>) -> Arc<CliTheme> {
+    let theme = Arc::new(CliTheme::load_with_override(name_override));
+    *GLOBAL_THEME.write().unwrap() = theme.clone();
+    theme
+}
+
+/// Noms des thèmes embarqués et des thèmes custom disponibles.
+pub fn available_themes() -> Vec<String> {
+    let mut names = BTreeSet::new();
+    if let Some(themes) = builtin_themes()["themes"].as_array() {
+        for theme in themes {
+            if let Some(name) = theme["name"].as_str() {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    for dir in theme_dirs() {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|ext| ext.to_str()) == Some("json")
+                && let Some(name) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    names.insert(configured_theme_name());
+    names.into_iter().collect()
+}
+
+pub fn followed_theme_name() -> String {
+    configured_theme_name()
+}
+
+fn configured_theme_name() -> String {
+    let config = read_json(&cli_config_path()).unwrap_or_else(|| Value::Object(Map::new()));
+    let theme_config = &config["theme"];
+    theme_config["name"]
+        .as_str()
+        .or_else(|| theme_config.as_str())
+        .unwrap_or("opencode")
+        .to_string()
 }
 
 impl CliTheme {
-    pub fn load() -> Self {
+    pub fn load_with_override(name_override: Option<&str>) -> Self {
         let config_path = cli_config_path();
         let mut config = read_json(&config_path).unwrap_or_else(|| Value::Object(Map::new()));
         if let Ok(inline) = env::var("OPENCODE_CLI_CONFIG_CONTENT")
@@ -147,11 +196,15 @@ impl CliTheme {
         }
 
         let theme_config = &config["theme"];
-        let name = theme_config["name"]
-            .as_str()
-            .or_else(|| theme_config.as_str())
-            .unwrap_or("opencode")
-            .to_string();
+        let name = name_override
+            .map(str::to_string)
+            .or_else(|| {
+                theme_config["name"]
+                    .as_str()
+                    .or_else(|| theme_config.as_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| "opencode".to_string());
         let configured_mode = theme_config["mode"]
             .as_str()
             .unwrap_or("system")
@@ -555,6 +608,21 @@ fn builtin_theme(name: &str) -> Option<Value> {
         .map(|entry| entry["document"].clone())
 }
 
+fn theme_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    // Un thème de projet est prioritaire sur le thème global, comme dans OpenCode.
+    if let Ok(cwd) = env::current_dir() {
+        for ancestor in cwd.ancestors() {
+            dirs.push(ancestor.join(".opencode/themes"));
+        }
+    }
+    if let Some(home) = env::var_os("HOME") {
+        dirs.push(PathBuf::from(home).join(".opencode/themes"));
+    }
+    dirs.push(config_root().join("themes"));
+    dirs
+}
+
 fn find_custom_theme(name: &str) -> Option<PathBuf> {
     if name.is_empty()
         || !name
@@ -563,26 +631,10 @@ fn find_custom_theme(name: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let mut candidates = Vec::new();
-    // Un thème de projet est prioritaire sur le thème global, comme dans OpenCode.
-    if let Ok(cwd) = env::current_dir() {
-        for ancestor in cwd.ancestors() {
-            candidates.push(
-                ancestor
-                    .join(".opencode/themes")
-                    .join(format!("{name}.json")),
-            );
-        }
-    }
-    if let Some(home) = env::var_os("HOME") {
-        candidates.push(
-            PathBuf::from(home)
-                .join(".opencode/themes")
-                .join(format!("{name}.json")),
-        );
-    }
-    candidates.push(config_root().join("themes").join(format!("{name}.json")));
-    candidates.into_iter().find(|path| path.is_file())
+    theme_dirs()
+        .into_iter()
+        .map(|dir| dir.join(format!("{name}.json")))
+        .find(|path| path.is_file())
 }
 
 fn read_json(path: &Path) -> Option<Value> {
@@ -633,6 +685,22 @@ mod tests {
         assert_eq!(hex(resolved.markdown.heading), "#9d7cd8");
         assert_eq!(hex(resolved.syntax.keyword), "#9d7cd8");
         assert_eq!(hex(resolved.markdown.link_text), "#56b6c2");
+    }
+
+    #[test]
+    fn lists_available_themes() {
+        let names = available_themes();
+        assert!(names.iter().any(|name| name == "opencode"));
+        assert!(names.iter().any(|name| name == "tokyonight"));
+        assert!(names.iter().any(|name| name == "catppuccin"));
+    }
+
+    #[test]
+    fn loads_a_named_theme_override() {
+        let theme = CliTheme::load_with_override(Some("tokyonight"));
+        assert_eq!(theme.name, "tokyonight");
+        assert!(theme.palette.bg.r() < 80);
+        assert!(!theme.syntax_theme_name.is_empty());
     }
 
     #[test]

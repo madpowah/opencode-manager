@@ -29,8 +29,10 @@ a session at any time without interrupting it.
   live response streaming.
 - **Full Markdown rendering**: headings, lists, task lists, tables, quotes,
   links, images, syntax-highlighted code blocks and GFM alerts.
-- **Real OpenCode CLI theme**: reads `cli.json`, applies the selected theme
-  (`opencode`, `tokyonight`, custom themes, etc.) and its syntax highlighting.
+- **Real OpenCode CLI theme**: reads `cli.json` and applies the selected theme
+  by default. A picker in **Settings** lets you choose among the 34 embedded
+  themes and custom themes, or go back to the OpenCode theme. Applied
+  immediately.
 - **Interaction**: send prompts, interrupt execution, answer permission
   requests (`once`, `always`, `deny`).
 - **Session creation**: directory chooser powered by the OpenCode API, model
@@ -112,7 +114,7 @@ OPENCODE_MANAGER_BACKEND=wayland cargo run --release
 2. Search for the session and click **Follow**.
 3. Repeat for every session you want to monitor.
 4. Click a card to open the session full-size.
-5. Type a message and send it with **Send** or `Ctrl+Enter`.
+5. Type a message and send it with **Send** or `Enter`. `Shift+Enter` inserts a new line.
 6. `Esc` or **← Dashboard** returns to the grid.
 7. The `×` on a card, or **× Stop following this session** in the side panel,
    stops tracking. The session keeps running in OpenCode.
@@ -247,7 +249,13 @@ colors follow the resolved theme. Markdown headings use the text color
 (limitation of the `egui_commonmark` renderer, which does not expose a color per
 element type).
 
-The theme is loaded at startup; restart the app after changing `cli.json`.
+The theme follows the OpenCode CLI theme by default. In **Settings → Theme**
+you can pick another theme among the embedded themes and the custom themes in
+`~/.config/opencode/themes` or `.opencode/themes`. **Follow OpenCode** goes back
+to the CLI theme. The **Reload** button rereads `cli.json` without restarting.
+
+The choice is specific to OpenCode Manager; it does not modify the OpenCode CLI
+configuration.
 
 The embedded themes (`assets/themes.json`) are OpenCode project assets (MIT).
 

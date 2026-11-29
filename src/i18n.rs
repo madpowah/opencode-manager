@@ -196,12 +196,13 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
             "! {} action(s) required in a subagent. Open it from the right panel to respond.",
         ),
         (
-            "Écrire un message…  (Ctrl+Entrée pour envoyer)",
-            "Write a message…  (Ctrl+Enter to send)",
+            "Écrire un message…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)",
+            "Write a message…  (Enter to send, Shift+Enter for a new line)",
         ),
         ("Envoyer", "Send"),
         ("Interrompre", "Interrupt"),
         ("Ctrl+Entrée", "Ctrl+Enter"),
+        ("Entrée", "Enter"),
         // --- Sélecteur de sessions -------------------------------------------
         ("Suivre une session", "Follow a session"),
         (
@@ -356,6 +357,8 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
             "More options coming soon.",
         ),
         ("Fermer", "Close"),
+        ("Recharger", "Reload"),
+        ("Suivre OpenCode ({})", "Follow OpenCode ({})"),
         ("Version", "Version"),
         ("Thème", "Theme"),
         // --- Erreurs / moteur -------------------------------------------------

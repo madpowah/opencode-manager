@@ -147,6 +147,7 @@ pub struct Shared {
     pub create_error: Option<String>,
     pub created_session: Option<String>,
     pub last_sessions: HashMap<String, String>,
+    pub theme_override: Option<String>,
     pub language: Language,
     pub connection: ConnectionConfig,
     pub last_remote: Option<RemoteConfig>,

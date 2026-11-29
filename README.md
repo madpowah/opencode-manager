@@ -31,9 +31,10 @@ interrompre la session.
   raisonnement replié, streaming de la réponse en direct.
 - **Rendu Markdown complet** : titres, listes, cases à cocher, tableaux,
   citations, liens, images, blocs de code colorés (syntaxe) et alertes GFM.
-- **Thème du vrai CLI OpenCode** : l'app lit `cli.json`, applique le thème
-  sélectionné (`opencode`, `tokyonight`, thème custom…) et sa coloration
-  syntaxique.
+- **Thème du vrai CLI OpenCode** : l'app lit `cli.json` et applique le thème
+  sélectionné par défaut. Un sélecteur dans **Paramètres** permet de choisir
+  parmi les 34 thèmes intégrés et les thèmes custom, ou de revenir au thème
+  OpenCode. Application immédiate.
 - **Interaction** : envoi de prompt, interruption de l'exécution, réponse aux
   demandes de permission (`une fois`, `toujours`, `refuser`).
 - **Création de session** : choix du répertoire via un navigateur de dossiers
@@ -117,7 +118,7 @@ OPENCODE_MANAGER_BACKEND=wayland cargo run --release
 2. Cherche la session voulue, puis clique sur **Suivre**.
 3. Répète l'opération pour chaque session à surveiller.
 4. Clique sur une carte pour ouvrir la session en grand.
-5. Écris un message et valide avec **Envoyer** ou `Ctrl+Entrée`.
+5. Écris un message et valide avec **Envoyer** ou `Entrée`. `Maj+Entrée` insère un saut de ligne.
 6. `Échap` ou **← Tableau de bord** revient à la grille.
 7. La croix `×` d'une carte, ou **× Ne plus suivre cette session** dans le
    panneau latéral, ferme le suivi. La session continue de tourner dans
@@ -263,8 +264,14 @@ fonds de code et la coloration syntaxique suivent le thème résolu. Les titres
 Markdown reprennent la couleur de texte (limite du moteur de rendu
 `egui_commonmark`, qui n'expose pas une couleur par type d'élément).
 
-Le thème est chargé au démarrage ; un redémarrage de l'application prend en
-compte les modifications de `cli.json`.
+Le thème suit par défaut celui du CLI OpenCode. Dans **Paramètres → Thème**,
+tu peux choisir un autre thème parmi les thèmes intégrés et les thèmes custom
+présents dans `~/.config/opencode/themes` ou `.opencode/themes`. L'option
+**Suivre OpenCode** revient au thème du CLI. Le bouton **Recharger** relit
+`cli.json` sans redémarrer l'application.
+
+Le choix est propre à OpenCode Manager ; il ne modifie pas la configuration
+du CLI OpenCode.
 
 Les thèmes intégrés (`assets/themes.json`) sont les assets du projet OpenCode
 (distribué sous licence MIT).

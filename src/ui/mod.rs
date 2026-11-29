@@ -71,6 +71,8 @@ struct Snapshot {
     current_host: String,
     host_label: String,
     last_sessions: std::collections::HashMap<String, String>,
+    theme_override: Option<String>,
+    available_themes: Vec<String>,
 }
 
 #[derive(Clone)]
@@ -108,6 +110,8 @@ pub struct ManagerApp {
     settings_remote: RemoteConfig,
     active_host: Option<String>,
     pending_restore: Option<String>,
+    available_themes: Vec<String>,
+    pending_theme: Option<Option<String>>,
 }
 
 impl ManagerApp {
@@ -151,6 +155,8 @@ impl ManagerApp {
             settings_remote: RemoteConfig::default(),
             active_host: None,
             pending_restore: None,
+            available_themes: crate::theme::available_themes(),
+            pending_theme: None,
         }
     }
 
@@ -268,6 +274,12 @@ impl ManagerApp {
             current_host,
             host_label: sh.connection.host_label(),
             last_sessions: sh.last_sessions.clone(),
+            theme_override: sh.theme_override.clone(),
+            available_themes: if self.settings_open {
+                self.available_themes.clone()
+            } else {
+                Vec::new()
+            },
         }
     }
 }
@@ -277,6 +289,11 @@ impl eframe::App for ManagerApp {
         // Les données arrivent du moteur en arrière-plan : on redessine
         // régulièrement même sans interaction.
         ui.ctx().request_repaint_after(Duration::from_millis(250));
+
+        if let Some(theme_override) = self.pending_theme.take() {
+            let ctx = ui.ctx().clone();
+            self.apply_theme_override(&ctx, theme_override);
+        }
 
         let created = { self.shared.lock().unwrap().created_session.take() };
         if let Some(id) = created {
@@ -1326,22 +1343,26 @@ impl ManagerApp {
                 ui.horizontal(|ui| {
                     let button_width = 104.0;
                     let text_width = (ui.available_width() - button_width - 10.0).max(120.0);
+                    let enter_pressed = ui.input(|i| {
+                        i.key_pressed(egui::Key::Enter) && !i.modifiers.shift
+                    });
                     let response = ui.add_sized(
                         [text_width, 74.0],
                         TextEdit::multiline(&mut self.input)
-                            .hint_text(tr!("Écrire un message…  (Ctrl+Entrée pour envoyer)"))
+                            .hint_text(tr!(
+                                "Écrire un message…  (Entrée pour envoyer, Maj+Entrée pour un saut de ligne)"
+                            ))
+                            .return_key(egui::KeyboardShortcut::new(
+                                egui::Modifiers::SHIFT,
+                                egui::Key::Enter,
+                            ))
                             .desired_rows(3),
                     );
                     if self.focus_input {
                         response.request_focus();
                         self.focus_input = false;
                     }
-                    if response.has_focus()
-                        && ui.input(|i| {
-                            i.key_pressed(egui::Key::Enter)
-                                && (i.modifiers.command || i.modifiers.ctrl)
-                        })
-                    {
+                    if response.has_focus() && enter_pressed {
                         send = true;
                     }
 
@@ -1380,7 +1401,7 @@ impl ManagerApp {
                             }
                         } else {
                             ui.label(
-                                RichText::new(tr!("Ctrl+Entrée"))
+                                RichText::new(tr!("Entrée"))
                                     .size(9.5)
                                     .color(pal().faint),
                             );
@@ -1854,6 +1875,28 @@ impl ManagerApp {
         }
     }
 
+    fn apply_theme_override(&mut self, ctx: &egui::Context, theme_override: Option<String>) {
+        let loaded = crate::theme::load_and_set(theme_override.as_deref());
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.theme_override = theme_override;
+        }
+        self.send(Command::SaveConfig);
+        configure_style(ctx);
+        let mut cache = CommonMarkCache::default();
+        if let Err(err) = cache.add_syntax_theme_from_bytes(
+            loaded.syntax_theme_name.clone(),
+            loaded.tm_theme.as_bytes(),
+        ) {
+            eprintln!(
+                "[markdown] thème de coloration invalide ({}), repli sur le thème par défaut : {err}",
+                loaded.name
+            );
+        }
+        self.markdown_cache = cache;
+        self.available_themes = crate::theme::available_themes();
+        ctx.request_repaint();
+    }
+
     fn apply_language(&mut self, language: Language) {
         crate::i18n::set_language(language);
         if let Ok(mut shared) = self.shared.lock() {
@@ -2132,6 +2175,45 @@ impl ManagerApp {
                                 .strong()
                                 .color(pal().faint),
                         );
+                        let followed = crate::theme::followed_theme_name();
+                        let mut selected_theme = snap.theme_override.clone();
+                        let selected_label = match &selected_theme {
+                            None => tr!("Suivre OpenCode ({})", followed),
+                            Some(name) => name.clone(),
+                        };
+                        ui.horizontal(|ui| {
+                            egui::ComboBox::from_id_salt("theme_choice")
+                                .selected_text(selected_label)
+                                .width(320.0)
+                                .show_ui(ui, |ui| {
+                                    ui.selectable_value(
+                                        &mut selected_theme,
+                                        None,
+                                        tr!("Suivre OpenCode ({})", followed),
+                                    );
+                                    ScrollArea::vertical()
+                                        .id_salt("theme_choice_scroll")
+                                        .max_height(280.0)
+                                        .show(ui, |ui| {
+                                            for name in &snap.available_themes {
+                                                ui.selectable_value(
+                                                    &mut selected_theme,
+                                                    Some(name.clone()),
+                                                    name,
+                                                );
+                                            }
+                                        });
+                                });
+                            if ui
+                                .add(Button::new(RichText::new(tr!("Recharger")).size(11.5)))
+                                .clicked()
+                            {
+                                self.pending_theme = Some(snap.theme_override.clone());
+                            }
+                        });
+                        if selected_theme != snap.theme_override {
+                            self.pending_theme = Some(selected_theme);
+                        }
                         ui.label(
                             RichText::new(format!(
                                 "{} · {}",

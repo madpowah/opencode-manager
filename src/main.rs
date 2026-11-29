@@ -22,6 +22,7 @@ fn main() -> eframe::Result<()> {
     let cfg = config::load();
     let language = cfg.language.unwrap_or_default();
     i18n::set_language(language);
+    theme::load_and_set(cfg.theme_override.as_deref());
 
     let shared = Arc::new(Mutex::new(state::Shared {
         language,

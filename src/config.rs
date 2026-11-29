@@ -26,6 +26,8 @@ pub struct Config {
     pub tracked_hosts: HashMap<String, String>,
     #[serde(default)]
     pub last_sessions: HashMap<String, String>,
+    #[serde(default)]
+    pub theme_override: Option<String>,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -106,6 +108,12 @@ mod tests {
             config.last_sessions.get("local"),
             Some(&"ses_a".to_string())
         );
+    }
+
+    #[test]
+    fn theme_override_is_deserialized() {
+        let config: Config = serde_json::from_str(r#"{"theme_override":"tokyonight"}"#).unwrap();
+        assert_eq!(config.theme_override.as_deref(), Some("tokyonight"));
     }
 
     #[test]

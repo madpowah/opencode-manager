@@ -76,6 +76,7 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                     sh.connection = cfg.connection.unwrap_or_default();
                     sh.last_remote = cfg.last_remote;
                     sh.last_sessions = cfg.last_sessions;
+                    sh.theme_override = cfg.theme_override;
                     let current_host = sh.current_host_key();
                     for id in cfg.tracked {
                         let host = cfg
@@ -595,7 +596,16 @@ fn set_detail_error(shared: &Arc<Mutex<Shared>>, id: &str, message: String) {
 }
 
 fn persist(shared: &Arc<Mutex<Shared>>) {
-    let (tracked, tracked_hosts, last_sessions, last_directory, language, connection, last_remote) = {
+    let (
+        tracked,
+        tracked_hosts,
+        last_sessions,
+        last_directory,
+        language,
+        connection,
+        last_remote,
+        theme_override,
+    ) = {
         let sh = shared.lock().unwrap();
         (
             sh.tracked_ids(),
@@ -608,6 +618,7 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
             sh.language,
             sh.connection.clone(),
             sh.last_remote.clone(),
+            sh.theme_override.clone(),
         )
     };
     let cfg = config::Config {
@@ -618,6 +629,7 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
         language: Some(language),
         connection: Some(connection),
         last_remote,
+        theme_override,
     };
     config::save(&cfg);
 }
