@@ -319,6 +319,11 @@ impl eframe::App for ManagerApp {
             self.pending_restore = Some(target_host.clone());
             self.view = View::Dashboard;
             self.input.clear();
+            self.create_open = false;
+            self.dir_picker_open = false;
+            self.model_picker = None;
+            self.picker_open = false;
+            self.confirm_remove = None;
             self.send(Command::CloseDetail);
         }
         if snap.connected && self.pending_restore.as_deref() == Some(target_host.as_str()) {
