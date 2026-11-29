@@ -359,6 +359,29 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
             "remote command failed (code {}): {}",
         ),
         (
+            "lecture du service.json distant impossible (commande : {} ; SFTP : {})",
+            "could not read remote service.json (command: {}; SFTP: {})",
+        ),
+        (
+            "ouverture du sous-système SFTP impossible",
+            "could not open SFTP subsystem",
+        ),
+        ("initialisation SFTP impossible", "could not initialize SFTP"),
+        (
+            "service.json introuvable en SFTP ({})",
+            "remote service.json not found over SFTP ({})",
+        ),
+        (
+            "canal SSH fermé sans statut de sortie (exec accepté : {}, {} octet(s) de sortie, erreur : {})",
+            "SSH channel closed without exit status (exec accepted: {}, {} byte(s) of output, error: {})",
+        ),
+        ("aucun chemin candidat", "no candidate path"),
+        ("délai SFTP dépassé", "SFTP timed out"),
+        (
+            "délai de la commande distante dépassé",
+            "remote command timed out",
+        ),
+        (
             "statut de la commande distante inconnu : {}",
             "unknown remote command status: {}",
         ),

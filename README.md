@@ -137,7 +137,8 @@ Le bouton **Paramètres** de la barre supérieure ouvre une fenêtre qui permet 
   service OpenCode distant doit tourner et le serveur SSH doit autoriser le
   transfert TCP (`AllowTcpForwarding`, activé par défaut).
 
-L'application lit automatiquement le `service.json` distant pour récupérer le
+L'application lit automatiquement le `service.json` distant (par commande SSH,
+avec repli SFTP si l'exécution de commandes est restreinte) pour récupérer le
 port et le mot de passe du service, puis crée un tunnel local
 `127.0.0.1:<port>` → `127.0.0.1:<port distant>`. Toutes les fonctions (chat,
 permissions, sous-agents, modèles, navigateur de dossiers, SSE) passent par ce

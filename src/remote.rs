@@ -13,6 +13,7 @@ use russh::client::{self, Handle};
 use russh::keys::known_hosts::{check_known_hosts, learn_known_hosts};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate, load_secret_key};
 use russh::{ChannelMsg, Disconnect};
+use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -238,6 +239,100 @@ async fn read_remote_service(
     session: &Handle<ClientHandler>,
     service_file: Option<&str>,
 ) -> Result<(String, String)> {
+    let exec_result = match tokio::time::timeout(
+        Duration::from_secs(10),
+        read_remote_service_exec(session, service_file),
+    )
+    .await
+    {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!(crate::tr!(
+            "délai de la commande distante dépassé"
+        ))),
+    };
+    match exec_result {
+        Ok(value) => Ok(value),
+        Err(exec_error) => {
+            let sftp_result = match tokio::time::timeout(
+                Duration::from_secs(8),
+                read_remote_service_sftp(session, service_file),
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => Err(anyhow::anyhow!(crate::tr!("délai SFTP dépassé"))),
+            };
+            match sftp_result {
+                Ok(raw) => parse_service_json(&raw),
+                Err(sftp_error) => {
+                    bail!(crate::tr!(
+                        "lecture du service.json distant impossible (commande : {} ; SFTP : {})",
+                        exec_error,
+                        sftp_error
+                    ));
+                }
+            }
+        }
+    }
+}
+
+async fn read_remote_service_sftp(
+    session: &Handle<ClientHandler>,
+    service_file: Option<&str>,
+) -> Result<String> {
+    let channel = session
+        .channel_open_session()
+        .await
+        .context(crate::tr!("ouverture du canal SSH impossible"))?;
+    channel
+        .request_subsystem(true, "sftp")
+        .await
+        .context(crate::tr!("ouverture du sous-système SFTP impossible"))?;
+    let sftp = SftpSession::new(channel.into_stream())
+        .await
+        .context(crate::tr!("initialisation SFTP impossible"))?;
+    let home = sftp
+        .canonicalize(".")
+        .await
+        .map(|path| path.to_string())
+        .unwrap_or_else(|_| ".".to_string());
+
+    let candidates: Vec<String> = match service_file.filter(|path| !path.trim().is_empty()) {
+        Some(path) => vec![expand_remote_path(path, &home)],
+        None => vec![
+            format!("{home}/.local/state/opencode/service.json"),
+            format!("{home}/.config/opencode/service.json"),
+            format!("{home}/.opencode/service.json"),
+            "/root/.local/state/opencode/service.json".to_string(),
+            "/root/.config/opencode/service.json".to_string(),
+        ],
+    };
+
+    let mut last_error = None;
+    for path in candidates {
+        match sftp.read(&path).await {
+            Ok(bytes) => return Ok(String::from_utf8_lossy(&bytes).to_string()),
+            Err(err) => last_error = Some(format!("{path}: {err}")),
+        }
+    }
+    bail!(crate::tr!(
+        "service.json introuvable en SFTP ({})",
+        last_error.unwrap_or_else(|| "aucun chemin candidat".to_string())
+    ));
+}
+
+fn expand_remote_path(path: &str, home: &str) -> String {
+    if let Some(rest) = path.strip_prefix("~/") {
+        format!("{home}/{rest}")
+    } else {
+        path.to_string()
+    }
+}
+
+async fn read_remote_service_exec(
+    session: &Handle<ClientHandler>,
+    service_file: Option<&str>,
+) -> Result<(String, String)> {
     let command = match service_file.filter(|path| !path.trim().is_empty()) {
         Some(path) => {
             let quoted = shell_quote(path);
@@ -338,18 +433,31 @@ async fn exec_capture(session: &Handle<ClientHandler>, command: &str) -> Result<
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let mut exit_status = None;
+    let mut exec_accepted = None;
     while let Some(msg) = channel.wait().await {
         match msg {
             ChannelMsg::Data { data } => stdout.extend_from_slice(&data),
             ChannelMsg::ExtendedData { data, .. } => stderr.extend_from_slice(&data),
             ChannelMsg::ExitStatus { exit_status: code } => exit_status = Some(code),
+            ChannelMsg::Success => exec_accepted = Some(true),
+            ChannelMsg::Failure => exec_accepted = Some(false),
             ChannelMsg::Eof | ChannelMsg::Close => break,
             _ => {}
         }
     }
+    let stdout = String::from_utf8_lossy(&stdout).to_string();
+    let stderr = String::from_utf8_lossy(&stderr).to_string();
+    if exit_status.is_none() {
+        bail!(crate::tr!(
+            "canal SSH fermé sans statut de sortie (exec accepté : {}, {} octet(s) de sortie, erreur : {})",
+            format!("{exec_accepted:?}"),
+            stdout.len(),
+            stderr.trim()
+        ));
+    }
     Ok(ExecOutput {
-        stdout: String::from_utf8_lossy(&stdout).to_string(),
-        stderr: String::from_utf8_lossy(&stderr).to_string(),
+        stdout,
+        stderr,
         exit_status,
     })
 }

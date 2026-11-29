@@ -128,8 +128,9 @@ The **Settings** button in the top bar opens a dialog where you can:
   service must be running and the SSH server must allow TCP forwarding
   (`AllowTcpForwarding`, enabled by default).
 
-The app reads the remote `service.json` to get the service port and password,
-then creates a local tunnel `127.0.0.1:<port>` → `127.0.0.1:<remote port>`.
+The app reads the remote `service.json` (over an SSH command, with an SFTP
+fallback when command execution is restricted) to get the service port and
+password, then creates a local tunnel `127.0.0.1:<port>` → `127.0.0.1:<remote port>`.
 All features (chat, permissions, subagents, models, directory browser, SSE) go
 through that tunnel.
 
