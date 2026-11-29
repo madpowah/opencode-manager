@@ -86,18 +86,27 @@ cargo run -- --probe
 
 ### Dépannage graphique (WSL / pilotes OpenGL)
 
-Sur certaines configurations WSLg, Mesa affiche des avertissements `libEGL`
-mais l'application démarre quand même. Si la fenêtre ne s'affiche pas, force le
-rendu logiciel :
+Sous WSLg, le pilote OpenGL matériel est souvent instable : avertissements
+`libEGL`, écran noir ou fermeture de l'application au redimensionnement. Depuis
+la v0.3.0, l'application détecte WSL et utilise automatiquement :
+
+- le **rendu logiciel** (`LIBGL_ALWAYS_SOFTWARE=1`) ;
+- le backend **X11** (XWayland) plutôt que Wayland.
+
+Ces réglages peuvent être forcés ou annulés :
 
 ```sh
-LIBGL_ALWAYS_SOFTWARE=1 cargo run --release
-```
+# Forcer le rendu logiciel
+OPENCODE_MANAGER_GL=software cargo run --release
 
-Pour forcer X11 plutôt que Wayland :
+# Revenir au rendu OpenGL matériel
+OPENCODE_MANAGER_GL=native cargo run --release
 
-```sh
-WAYLAND_DISPLAY= cargo run --release
+# Forcer X11 (comportement WSL par défaut)
+OPENCODE_MANAGER_BACKEND=x11 cargo run --release
+
+# Garder Wayland
+OPENCODE_MANAGER_BACKEND=wayland cargo run --release
 ```
 
 ## Utilisation
@@ -279,6 +288,8 @@ Variables utiles :
 | `OPENCODE_SERVICE_FILE` | Chemin alternatif vers `service.json`. |
 | `OPENCODE_MANAGER_CONFIG_DIR` | Répertoire de configuration de l'application. |
 | `OPENCODE_CLI_CONFIG_CONTENT` | JSON inline fusionné sur `cli.json` (thème, etc.). |
+| `OPENCODE_MANAGER_GL` | `software` ou `native` : force le rendu OpenGL. |
+| `OPENCODE_MANAGER_BACKEND` | `x11` ou `wayland` : force le backend graphique. |
 
 La configuration de connexion distante (`host`, `port`, `user`, méthode
 d'authentification), l'hôte de chaque session suivie et la dernière session

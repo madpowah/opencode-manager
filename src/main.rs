@@ -17,6 +17,8 @@ fn main() -> eframe::Result<()> {
         return probe();
     }
 
+    configure_graphics_environment();
+
     let cfg = config::load();
     let language = cfg.language.unwrap_or_default();
     i18n::set_language(language);
@@ -35,11 +37,56 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
 
-    eframe::run_native(
+    let result = eframe::run_native(
         "OpenCode Manager",
         options,
         Box::new(move |cc| Ok(Box::new(ui::ManagerApp::new(cc, shared, commands)))),
-    )
+    );
+    if let Err(err) = &result {
+        eprintln!("Erreur de démarrage graphique : {err}");
+        eprintln!(
+            "Essaie OPENCODE_MANAGER_GL=native ou OPENCODE_MANAGER_BACKEND=wayland,              ou lance avec LIBGL_ALWAYS_SOFTWARE=1."
+        );
+    }
+    result
+}
+
+/// Sur WSLg, le pilote OpenGL matériel est souvent instable (erreurs EGL,
+/// crash au redimensionnement). On privilégie X11 + rendu logiciel par défaut.
+/// Ces réglages doivent être appliqués avant la création de la boucle winit.
+fn configure_graphics_environment() {
+    let is_wsl = std::env::var_os("WSL_DISTRO_NAME").is_some()
+        || std::fs::read_to_string("/proc/sys/kernel/osrelease")
+            .map(|release| {
+                let release = release.to_lowercase();
+                release.contains("microsoft") || release.contains("wsl")
+            })
+            .unwrap_or(false);
+    let gl_override = std::env::var("OPENCODE_MANAGER_GL").unwrap_or_default();
+    let use_software =
+        gl_override.eq_ignore_ascii_case("software") || (is_wsl && gl_override.is_empty());
+    if use_software && std::env::var_os("LIBGL_ALWAYS_SOFTWARE").is_none() {
+        // Sûr ici : aucune thread n'est encore démarrée.
+        unsafe {
+            std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
+        }
+    }
+
+    let backend = std::env::var("OPENCODE_MANAGER_BACKEND").unwrap_or_default();
+    let use_x11 = backend.eq_ignore_ascii_case("x11") || (is_wsl && backend.is_empty());
+    if use_x11 && std::env::var_os("DISPLAY").is_some() {
+        unsafe {
+            std::env::remove_var("WAYLAND_DISPLAY");
+        }
+    }
+
+    if is_wsl {
+        eprintln!(
+            "[graphics] WSL détecté : rendu={}, backend={}              (OPENCODE_MANAGER_GL / OPENCODE_MANAGER_BACKEND pour modifier)",
+            if use_software { "logiciel" } else { "natif" },
+            if use_x11 { "X11" } else { "Wayland" }
+        );
+    }
 }
 
 /// Mode diagnostic sans interface : utile pour vérifier la connexion au
