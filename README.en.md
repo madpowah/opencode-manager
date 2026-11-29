@@ -137,6 +137,19 @@ The SSH host key is verified via `~/.ssh/known_hosts` with automatic first-use
 recording (TOFU). The SSH password is stored in the local config file, protected
 with `chmod 600`.
 
+#### SSH troubleshooting
+
+- **`Remote service.json not found`**: OpenCode is not running on the remote
+  host, or the file is under another `HOME` / `XDG_STATE_HOME`. Check with:
+  ```sh
+  ssh user@host 'cat ~/.local/state/opencode/service.json'
+  ```
+  then set the exact path in **Remote service file**.
+- **`Remote service.json is empty`**: the service is still starting or the file
+  is empty.
+- **`Connection refused`**: wrong host/port or no SSH server.
+- **`Permission denied`**: wrong key, passphrase, password or user.
+
 This dialog will host future options.
 
 ### Change model

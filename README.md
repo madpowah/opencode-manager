@@ -147,6 +147,21 @@ La clé d'hôte SSH est vérifiée via `~/.ssh/known_hosts` avec un premier
 enregistrement automatique (TOFU). Le mot de passe SSH est stocké dans le
 fichier de configuration local, protégé en `chmod 600`.
 
+#### Dépannage SSH
+
+- **`service.json distant introuvable`** : le service OpenCode n'est pas lancé
+  sur l'hôte distant, ou le fichier est dans un autre `HOME` /
+  `XDG_STATE_HOME`. Vérifie avec :
+  ```sh
+  ssh user@host 'cat ~/.local/state/opencode/service.json'
+  ```
+  puis renseigne le chemin exact dans **Fichier service distant**.
+- **`service.json distant vide`** : le service est en cours de démarrage ou le
+  fichier est vide.
+- **`Connection refused`** : mauvais hôte/port ou serveur SSH absent.
+- **`Permission denied`** : clé, phrase de passe, mot de passe ou utilisateur
+  incorrect.
+
 Cette fenêtre accueillera les prochaines options de l'application.
 
 ### Changer de modèle

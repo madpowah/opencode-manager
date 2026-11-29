@@ -239,21 +239,73 @@ async fn read_remote_service(
     service_file: Option<&str>,
 ) -> Result<(String, String)> {
     let command = match service_file.filter(|path| !path.trim().is_empty()) {
-        Some(path) => format!(
-            "sh -c {}",
-            shell_quote(&format!("cat -- {}", shell_quote(path)))
-        ),
+        Some(path) => {
+            let quoted = shell_quote(path);
+            format!(
+                "sh -c {}",
+                shell_quote(&format!(
+                    "if [ -f {quoted} ]; then cat -- {quoted}; else echo SERVICE_FILE_NOT_FOUND >&2; exit 2; fi"
+                ))
+            )
+        }
         None => {
-            r#"sh -c 'f="${OPENCODE_SERVICE_FILE:-${XDG_STATE_HOME:-$HOME/.local/state}/opencode/service.json}"; cat -- "$f"'"#
+            r#"sh -c '
+if [ -n "$OPENCODE_SERVICE_FILE" ] && [ -f "$OPENCODE_SERVICE_FILE" ]; then
+  cat -- "$OPENCODE_SERVICE_FILE"; exit 0
+fi
+for f in "${XDG_STATE_HOME:-$HOME/.local/state}/opencode/service.json" "$XDG_RUNTIME_DIR/opencode/service.json" "$HOME/.config/opencode/service.json" "$HOME/.opencode/service.json" /root/.local/state/opencode/service.json /root/.config/opencode/service.json; do
+  if [ -f "$f" ]; then cat -- "$f"; exit 0; fi
+done
+for f in /home/*/.local/state/opencode/service.json /home/*/.config/opencode/service.json; do
+  if [ -f "$f" ]; then cat -- "$f"; exit 0; fi
+done
+echo SERVICE_FILE_NOT_FOUND >&2
+exit 2
+'"#
                 .to_string()
         }
     };
-    let out = exec_capture(session, &command).await?;
-    parse_service_json(&out)
+    let output = exec_capture(session, &command).await?;
+    match output.exit_status {
+        Some(0) => {}
+        Some(code) => {
+            if output.stderr.contains("SERVICE_FILE_NOT_FOUND") {
+                bail!(crate::tr!(
+                    "service.json distant introuvable. Démarre `opencode` sur le distant ou renseigne le chemin du fichier."
+                ));
+            }
+            bail!(crate::tr!(
+                "commande distante échouée (code {}) : {}",
+                code,
+                output.stderr.trim()
+            ));
+        }
+        None => {
+            bail!(crate::tr!(
+                "statut de la commande distante inconnu : {}",
+                output.stderr.trim()
+            ));
+        }
+    }
+    if output.stdout.trim().is_empty() {
+        bail!(crate::tr!(
+            "service.json distant vide. Vérifie que le service OpenCode distant est lancé."
+        ));
+    }
+    parse_service_json(&output.stdout)
 }
 
 fn parse_service_json(raw: &str) -> Result<(String, String)> {
-    let value: Value = serde_json::from_str(raw)
+    let raw = raw.trim_start_matches('\u{feff}').trim();
+    if raw.is_empty() {
+        bail!(crate::tr!("service.json distant vide"));
+    }
+    // Tolère un éventuel banner/MOTD autour de l'objet JSON.
+    let json = match (raw.find('{'), raw.rfind('}')) {
+        (Some(start), Some(end)) if start < end => &raw[start..=end],
+        _ => raw,
+    };
+    let value: Value = serde_json::from_str(json)
         .context(crate::tr!("service.json distant illisible ou invalide"))?;
     let url = value["url"]
         .as_str()
@@ -267,7 +319,13 @@ fn parse_service_json(raw: &str) -> Result<(String, String)> {
     Ok((url, password))
 }
 
-async fn exec_capture(session: &Handle<ClientHandler>, command: &str) -> Result<String> {
+struct ExecOutput {
+    stdout: String,
+    stderr: String,
+    exit_status: Option<u32>,
+}
+
+async fn exec_capture(session: &Handle<ClientHandler>, command: &str) -> Result<ExecOutput> {
     let mut channel = session
         .channel_open_session()
         .await
@@ -289,11 +347,11 @@ async fn exec_capture(session: &Handle<ClientHandler>, command: &str) -> Result<
             _ => {}
         }
     }
-    if exit_status.unwrap_or(0) != 0 {
-        let err = String::from_utf8_lossy(&stderr);
-        bail!(crate::tr!("commande distante échouée : {}", err.trim()));
-    }
-    Ok(String::from_utf8_lossy(&stdout).to_string())
+    Ok(ExecOutput {
+        stdout: String::from_utf8_lossy(&stdout).to_string(),
+        stderr: String::from_utf8_lossy(&stderr).to_string(),
+        exit_status,
+    })
 }
 
 async fn tunnel_loop(
@@ -409,6 +467,16 @@ mod tests {
     fn parses_remote_service() {
         let (url, password) =
             parse_service_json(r#"{"url":"http://127.0.0.1:49374","password":"secret"}"#).unwrap();
+        assert_eq!(url, "http://127.0.0.1:49374");
+        assert_eq!(password, "secret");
+    }
+
+    #[test]
+    fn parses_remote_service_with_surrounding_output() {
+        let (url, password) = parse_service_json(
+            "Welcome to the server\n{\"url\":\"http://127.0.0.1:49374\",\"password\":\"secret\"}\n",
+        )
+        .unwrap();
         assert_eq!(url, "http://127.0.0.1:49374");
         assert_eq!(password, "secret");
     }

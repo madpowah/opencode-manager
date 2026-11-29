@@ -350,6 +350,23 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Version", "Version"),
         ("Thème", "Theme"),
         // --- Erreurs / moteur -------------------------------------------------
+        (
+            "service.json distant introuvable. Démarre `opencode` sur le distant ou renseigne le chemin du fichier.",
+            "Remote service.json not found. Start `opencode` on the remote host or set the file path.",
+        ),
+        (
+            "commande distante échouée (code {}) : {}",
+            "remote command failed (code {}): {}",
+        ),
+        (
+            "statut de la commande distante inconnu : {}",
+            "unknown remote command status: {}",
+        ),
+        (
+            "service.json distant vide. Vérifie que le service OpenCode distant est lancé.",
+            "Remote service.json is empty. Check that the remote OpenCode service is running.",
+        ),
+        ("service.json distant vide", "Remote service.json is empty"),
         ("Service OpenCode non connecté.", "OpenCode service is not connected."),
         (
             "Connexion au service OpenCode perdue : {}",
@@ -524,6 +541,7 @@ mod tests {
             ("engine", include_str!("engine.rs")),
             ("api", include_str!("api.rs")),
             ("model", include_str!("model.rs")),
+            ("remote", include_str!("remote.rs")),
         ];
         let mut missing = Vec::new();
         for (name, source) in sources {
