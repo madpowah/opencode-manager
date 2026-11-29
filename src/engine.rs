@@ -71,13 +71,20 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                 let cfg = config::load();
                 {
                     let mut sh = shared.lock().unwrap();
-                    for id in cfg.tracked {
-                        sh.add_tracked(id);
-                    }
                     sh.last_directory = cfg.last_directory;
                     sh.language = cfg.language.unwrap_or_default();
                     sh.connection = cfg.connection.unwrap_or_default();
                     sh.last_remote = cfg.last_remote;
+                    sh.last_sessions = cfg.last_sessions;
+                    let current_host = sh.current_host_key();
+                    for id in cfg.tracked {
+                        let host = cfg
+                            .tracked_hosts
+                            .get(&id)
+                            .cloned()
+                            .unwrap_or_else(|| current_host.clone());
+                        sh.add_tracked(id, host);
+                    }
                     crate::i18n::set_language(sh.language);
                 }
 
@@ -134,7 +141,11 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                     }
                                 }
                                 Command::AddTrack(id) => {
-                                    let added = { shared.lock().unwrap().add_tracked(id) };
+                                    let added = {
+                                        let mut sh = shared.lock().unwrap();
+                                        let host = sh.current_host_key();
+                                        sh.add_tracked(id, host)
+                                    };
                                     if added {
                                         persist(&shared);
                                         if let Some(api_ref) = &api {
@@ -156,7 +167,15 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                         if let Some(t) = sh.tracked.iter_mut().find(|t| t.id == id) {
                                             t.unseen = false;
                                         }
+                                        let host = sh
+                                            .tracked
+                                            .iter()
+                                            .find(|t| t.id == id)
+                                            .map(|t| t.host.clone())
+                                            .unwrap_or_else(|| sh.current_host_key());
+                                        sh.last_sessions.insert(host, id.clone());
                                     }
+                                    persist(&shared);
                                     if let Some(api_ref) = &api {
                                         if let Err(err) = load_detail(api_ref, &shared, &id).await {
                                             set_detail_error(&shared, &id, err.to_string());
@@ -260,7 +279,8 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                                     sh.create_pending = false;
                                                     sh.create_error = None;
                                                     sh.last_directory = Some(directory.clone());
-                                                    sh.add_created(info);
+                                                    let host = sh.current_host_key();
+                                                    sh.add_created(info, host);
                                                     sh.detail =
                                                         Some(Arc::new(Detail::new(id.clone())));
                                                 }
@@ -293,6 +313,7 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                             sh.last_remote = Some(remote.clone());
                                         }
                                         sh.connection = connection;
+                                        sh.connected = false;
                                         sh.remote_connecting = sh.connection.is_remote();
                                         sh.remote_error = None;
                                         sh.error = None;
@@ -445,6 +466,7 @@ async fn connect(
     {
         let mut sh = shared.lock().unwrap();
         sh.active_api = None;
+        sh.connected = false;
         sh.api_generation = sh.api_generation.wrapping_add(1);
         sh.remote_connecting = connection.is_remote();
         sh.remote_error = None;
@@ -573,10 +595,15 @@ fn set_detail_error(shared: &Arc<Mutex<Shared>>, id: &str, message: String) {
 }
 
 fn persist(shared: &Arc<Mutex<Shared>>) {
-    let (tracked, last_directory, language, connection, last_remote) = {
+    let (tracked, tracked_hosts, last_sessions, last_directory, language, connection, last_remote) = {
         let sh = shared.lock().unwrap();
         (
             sh.tracked_ids(),
+            sh.tracked
+                .iter()
+                .map(|t| (t.id.clone(), t.host.clone()))
+                .collect(),
+            sh.last_sessions.clone(),
             sh.last_directory.clone(),
             sh.language,
             sh.connection.clone(),
@@ -585,6 +612,8 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
     };
     let cfg = config::Config {
         tracked,
+        tracked_hosts,
+        last_sessions,
         last_directory,
         language: Some(language),
         connection: Some(connection),

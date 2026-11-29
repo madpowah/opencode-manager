@@ -48,6 +48,10 @@ interrompre la session.
   retrouve le nouveau port et se reconnecte.
 - **Connexion distante SSH** : gère un service OpenCode distant via un tunnel
   SSH, avec authentification par **clé privée** ou **mot de passe**.
+- **Sessions par hôte** : les sessions locales et distantes sont séparées ;
+  seules celles de l'hôte actif sont affichées.
+- **Reprise par hôte** : en revenant sur un hôte connu, la dernière session
+  ouverte sur cet hôte est restaurée automatiquement.
 - **Français / English** : interface bilingue avec un bouton **Paramètres**
   (d'autres options y seront ajoutées).
 - **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
@@ -163,6 +167,11 @@ fichier de configuration local, protégé en `chmod 600`.
 - **`Permission denied`** : clé, phrase de passe, mot de passe ou utilisateur
   incorrect.
 
+Chaque session suivie est rattachée à l'hôte sur lequel elle a été ajoutée
+(local ou SSH). Le tableau de bord n'affiche que les sessions de l'hôte actif.
+En revenant sur un hôte connu, la dernière session ouverte sur cet hôte est
+restaurée automatiquement.
+
 Cette fenêtre accueillera les prochaines options de l'application.
 
 ### Changer de modèle
@@ -272,7 +281,8 @@ Variables utiles :
 | `OPENCODE_CLI_CONFIG_CONTENT` | JSON inline fusionné sur `cli.json` (thème, etc.). |
 
 La configuration de connexion distante (`host`, `port`, `user`, méthode
-d'authentification) est enregistrée dans le même fichier.
+d'authentification), l'hôte de chaque session suivie et la dernière session
+ouverte par hôte sont enregistrés dans le même fichier.
 
 ## Structure du code
 

@@ -15,6 +15,7 @@ use crate::remote::{ConnectionConfig, RemoteConfig};
 #[derive(Clone, Debug, Default)]
 pub struct Tracked {
     pub id: String,
+    pub host: String,
     pub info: Option<SessionInfo>,
     pub running: bool,
     pub running_since: Option<i64>,
@@ -32,9 +33,10 @@ pub struct Tracked {
 }
 
 impl Tracked {
-    pub fn new(id: String) -> Self {
+    pub fn new(id: String, host: String) -> Self {
         Self {
             id,
+            host,
             ..Default::default()
         }
     }
@@ -144,6 +146,7 @@ pub struct Shared {
     pub create_pending: bool,
     pub create_error: Option<String>,
     pub created_session: Option<String>,
+    pub last_sessions: HashMap<String, String>,
     pub language: Language,
     pub connection: ConnectionConfig,
     pub last_remote: Option<RemoteConfig>,
@@ -180,11 +183,15 @@ impl Shared {
             .or_else(|| self.model_meta.get(&info.model_id))
     }
 
-    pub fn add_tracked(&mut self, id: String) -> bool {
+    pub fn current_host_key(&self) -> String {
+        self.connection.host_key()
+    }
+
+    pub fn add_tracked(&mut self, id: String, host: String) -> bool {
         if id.trim().is_empty() || self.tracked.iter().any(|t| t.id == id) {
             return false;
         }
-        let mut tracked = Tracked::new(id);
+        let mut tracked = Tracked::new(id, host);
         tracked.context_limit = 0;
         self.tracked.push(tracked);
         true
@@ -221,9 +228,9 @@ impl Shared {
 
     /// Ajoute une session qui vient d'être créée et renseigne immédiatement
     /// sa carte avant le prochain rafraîchissement.
-    pub fn add_created(&mut self, info: SessionInfo) {
+    pub fn add_created(&mut self, info: SessionInfo, host: String) {
         let id = info.id.clone();
-        self.add_tracked(id.clone());
+        self.add_tracked(id.clone(), host);
         let limit = self
             .model_meta_for(&info)
             .map(|m| m.context_limit)
@@ -240,6 +247,7 @@ impl Shared {
     pub fn remove_tracked(&mut self, id: &str) {
         self.tracked.retain(|t| t.id != id);
         self.pending_permissions.remove(id);
+        self.last_sessions.retain(|_, session| session != id);
         if self.detail.as_ref().is_some_and(|d| d.id == id) {
             self.detail = None;
         }
@@ -505,6 +513,34 @@ impl Shared {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tracked_sessions_keep_their_host_and_last_session_cleanup() {
+        let mut shared = Shared::default();
+        assert_eq!(shared.current_host_key(), "local");
+        shared.add_tracked("ses_local".into(), "local".into());
+        shared.add_tracked("ses_remote".into(), "ssh://alice@host:22".into());
+        shared
+            .last_sessions
+            .insert("local".into(), "ses_local".into());
+        shared
+            .last_sessions
+            .insert("ssh://alice@host:22".into(), "ses_remote".into());
+
+        assert_eq!(shared.tracked[0].host, "local");
+        assert_eq!(shared.tracked[1].host, "ssh://alice@host:22");
+
+        shared.remove_tracked("ses_local");
+        assert_eq!(
+            shared.last_sessions.get("local"),
+            None,
+            "la dernière session d'un hôte supprimé doit être oubliée"
+        );
+        assert_eq!(
+            shared.last_sessions.get("ssh://alice@host:22"),
+            Some(&"ses_remote".to_string())
+        );
+    }
 
     #[test]
     fn descendant_chain_is_detected() {

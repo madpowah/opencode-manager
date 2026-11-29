@@ -43,6 +43,10 @@ a session at any time without interrupting it.
   the new port and reconnects.
 - **Remote SSH connection**: manage a remote OpenCode service through an SSH
   tunnel, with **private key** or **password** authentication.
+- **Per-host sessions**: local and remote sessions are separated; only the
+  active host's sessions are shown.
+- **Per-host resume**: when returning to a known host, the last session opened
+  on that host is restored automatically.
 - **French / English UI**: language switch in the **Settings** dialog, with
   more options to come.
 - **Diagnostic mode**: `--probe` prints connection and API status without
@@ -151,6 +155,10 @@ with `chmod 600`.
 - **`Connection refused`**: wrong host/port or no SSH server.
 - **`Permission denied`**: wrong key, passphrase, password or user.
 
+Each tracked session belongs to the host where it was added (local or SSH).
+The dashboard only shows sessions from the active host. When returning to a
+known host, the last session opened on that host is restored automatically.
+
 This dialog will host future options.
 
 ### Change model
@@ -252,8 +260,9 @@ Useful environment variables:
 | `OPENCODE_MANAGER_CONFIG_DIR` | Application config directory. |
 | `OPENCODE_CLI_CONFIG_CONTENT` | Inline JSON merged over `cli.json` (theme, etc.). |
 
-The remote connection settings (`host`, `port`, `user`, authentication method)
-are saved in the same file.
+The remote connection settings (`host`, `port`, `user`, authentication method),
+each tracked session's host and the last opened session per host are saved in
+the same file.
 
 ## Code structure
 

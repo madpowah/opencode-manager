@@ -3,6 +3,8 @@
 use std::fs;
 use std::path::PathBuf;
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
@@ -20,6 +22,10 @@ pub struct Config {
     pub connection: Option<ConnectionConfig>,
     #[serde(default)]
     pub last_remote: Option<RemoteConfig>,
+    #[serde(default)]
+    pub tracked_hosts: HashMap<String, String>,
+    #[serde(default)]
+    pub last_sessions: HashMap<String, String>,
 }
 
 pub fn config_dir() -> PathBuf {
@@ -84,6 +90,23 @@ pub fn save(cfg: &Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn host_maps_are_deserialized() {
+        let config: Config = serde_json::from_str(
+            r#"{"tracked":["ses_a"],"tracked_hosts":{"ses_a":"local"},"last_sessions":{"local":"ses_a"}}"#,
+        )
+        .unwrap();
+        assert_eq!(config.tracked, vec!["ses_a"]);
+        assert_eq!(
+            config.tracked_hosts.get("ses_a"),
+            Some(&"local".to_string())
+        );
+        assert_eq!(
+            config.last_sessions.get("local"),
+            Some(&"ses_a".to_string())
+        );
+    }
 
     #[test]
     fn language_is_deserialized() {

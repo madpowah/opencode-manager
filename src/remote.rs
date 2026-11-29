@@ -105,6 +105,30 @@ impl ConnectionConfig {
     pub fn is_remote(&self) -> bool {
         matches!(self, Self::Remote(_))
     }
+
+    /// Identité stable d'un hôte : locale ou endpoint SSH.
+    pub fn host_key(&self) -> String {
+        match self {
+            Self::Local => "local".to_string(),
+            Self::Remote(config) => format!(
+                "ssh://{}@{}",
+                config.user.trim(),
+                config.host.trim().to_lowercase()
+            ),
+        }
+    }
+
+    pub fn host_label(&self) -> String {
+        match self {
+            Self::Local => "local".to_string(),
+            Self::Remote(config) => format!(
+                "{}@{}:{}",
+                config.user.trim(),
+                config.host.trim(),
+                config.port
+            ),
+        }
+    }
 }
 
 pub struct RemoteConnection {
@@ -587,6 +611,21 @@ mod tests {
         .unwrap();
         assert_eq!(url, "http://127.0.0.1:49374");
         assert_eq!(password, "secret");
+    }
+
+    #[test]
+    fn host_keys_are_stable_and_distinct() {
+        let local = ConnectionConfig::Local;
+        assert_eq!(local.host_key(), "local");
+        let remote = ConnectionConfig::Remote(RemoteConfig {
+            host: "Example.ORG".into(),
+            port: 2222,
+            user: "alice".into(),
+            auth: RemoteAuth::default(),
+            service_file: None,
+        });
+        assert_eq!(remote.host_key(), "ssh://alice@example.org");
+        assert!(remote.is_remote());
     }
 
     #[test]

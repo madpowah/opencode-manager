@@ -68,6 +68,9 @@ struct Snapshot {
     remote_label: Option<String>,
     remote_connecting: bool,
     remote_error: Option<String>,
+    current_host: String,
+    host_label: String,
+    last_sessions: std::collections::HashMap<String, String>,
 }
 
 #[derive(Clone)]
@@ -103,6 +106,8 @@ pub struct ManagerApp {
     settings_open: bool,
     settings_use_remote: bool,
     settings_remote: RemoteConfig,
+    active_host: Option<String>,
+    pending_restore: Option<String>,
 }
 
 impl ManagerApp {
@@ -144,6 +149,8 @@ impl ManagerApp {
             settings_open: false,
             settings_use_remote: false,
             settings_remote: RemoteConfig::default(),
+            active_host: None,
+            pending_restore: None,
         }
     }
 
@@ -190,30 +197,30 @@ impl ManagerApp {
 
     fn snapshot(&self) -> Snapshot {
         let sh = self.shared.lock().unwrap();
+        let current_host = sh.current_host_key();
+        let visible: Vec<&Tracked> = sh
+            .tracked
+            .iter()
+            .filter(|tracked| tracked.host == current_host)
+            .collect();
         // Une permission demandée par un sous-agent bloque aussi la session
         // parente : on agrège donc les demandes sur tout le sous-arbre suivi.
-        let pending_permissions: std::collections::HashMap<String, usize> = sh
-            .tracked
+        let pending_permissions: std::collections::HashMap<String, usize> = visible
             .iter()
             .filter_map(|tracked| {
                 let count = sh.pending_permission_count(&tracked.id);
                 (count > 0).then(|| (tracked.id.clone(), count))
             })
             .collect();
-        let waiting_count = sh
-            .tracked
+        let waiting_count = visible
             .iter()
             .filter(|t| !t.missing && pending_permissions.get(&t.id).copied().unwrap_or(0) > 0)
             .count();
-        let running_count = sh
-            .tracked
+        let running_count = visible
             .iter()
             .filter(|t| t.running && pending_permissions.get(&t.id).copied().unwrap_or(0) == 0)
             .count();
-        let inactive_count = sh
-            .tracked
-            .len()
-            .saturating_sub(waiting_count + running_count);
+        let inactive_count = visible.len().saturating_sub(waiting_count + running_count);
         Snapshot {
             connected: sh.connected,
             live: sh.live,
@@ -258,6 +265,9 @@ impl ManagerApp {
             remote_label: sh.remote_label.clone(),
             remote_connecting: sh.remote_connecting,
             remote_error: sh.remote_error.clone(),
+            current_host,
+            host_label: sh.connection.host_label(),
+            last_sessions: sh.last_sessions.clone(),
         }
     }
 }
@@ -275,6 +285,7 @@ impl eframe::App for ManagerApp {
             self.model_picker = None;
             self.view = View::Detail(id.clone());
             self.input.clear();
+            self.pending_restore = None;
             self.send(Command::Open(id));
         }
 
@@ -298,6 +309,27 @@ impl eframe::App for ManagerApp {
         }
 
         let snap = self.snapshot();
+
+        // Les sessions sont propres à un hôte. On masque automatiquement les
+        // autres hôtes et, quand on revient sur un hôte connu, on rouvre sa
+        // dernière session.
+        let target_host = snap.current_host.clone();
+        if self.active_host.as_deref() != Some(target_host.as_str()) {
+            self.active_host = Some(target_host.clone());
+            self.pending_restore = Some(target_host.clone());
+            self.view = View::Dashboard;
+            self.input.clear();
+            self.send(Command::CloseDetail);
+        }
+        if snap.connected && self.pending_restore.as_deref() == Some(target_host.as_str()) {
+            if let Some(last_id) = snap.last_sessions.get(&target_host) {
+                self.view = View::Detail(last_id.clone());
+                self.input.clear();
+                self.send(Command::Open(last_id.clone()));
+            }
+            self.pending_restore = None;
+        }
+
         self.top_bar(ui, &snap);
 
         match self.view.clone() {
@@ -462,18 +494,25 @@ impl ManagerApp {
                     ui.add_space(10.0);
                 }
 
+                let visible: Vec<&Tracked> = snap
+                    .tracked
+                    .iter()
+                    .filter(|tracked| tracked.host == snap.current_host)
+                    .collect();
+
                 ui.horizontal(|ui| {
                     ui.label(RichText::new(tr!("Sessions suivies")).size(17.0).strong());
                     ui.add_space(4.0);
                     pill(
                         ui,
-                        &format!("{}", snap.tracked.len()),
-                        if snap.tracked.is_empty() {
+                        &format!("{}", visible.len()),
+                        if visible.is_empty() {
                             pal().muted
                         } else {
                             pal().accent
                         },
                     );
+                    pill(ui, &tr!("Hôte : {}", snap.host_label), pal().muted);
                     if snap.waiting_count > 0 {
                         pill(ui, &tr!("{} en attente", snap.waiting_count), pal().amber);
                     }
@@ -494,8 +533,8 @@ impl ManagerApp {
                 });
                 ui.add_space(12.0);
 
-                if snap.tracked.is_empty() {
-                    self.empty_state(ui, snap);
+                if visible.is_empty() {
+                    self.empty_state(ui, snap, !snap.tracked.is_empty());
                     return;
                 }
 
@@ -514,9 +553,9 @@ impl ManagerApp {
                             (avail - spacing * (cols as f32 - 1.0)) / cols as f32
                         };
                         ui.spacing_mut().item_spacing = vec2(spacing, spacing);
-                        let mut cards: Vec<(&Tracked, usize)> = snap
-                            .tracked
+                        let mut cards: Vec<(&Tracked, usize)> = visible
                             .iter()
+                            .copied()
                             .map(|tracked| {
                                 let permissions = snap
                                     .pending_permissions
@@ -541,23 +580,26 @@ impl ManagerApp {
             });
     }
 
-    fn empty_state(&mut self, ui: &mut Ui, snap: &Snapshot) {
+    fn empty_state(&mut self, ui: &mut Ui, snap: &Snapshot, other_hosts: bool) {
         ui.add_space(60.0);
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(tr!("Aucune session suivie"))
-                    .size(23.0)
-                    .strong()
-                    .color(pal().text),
-            );
+            let title = if other_hosts {
+                tr!("Aucune session suivie sur cet hôte")
+            } else {
+                tr!("Aucune session suivie")
+            };
+            ui.label(RichText::new(title).size(23.0).strong().color(pal().text));
             ui.add_space(6.0);
-            ui.label(
-                RichText::new(tr!(
-                    "Choisis une ou plusieurs sessions OpenCode à surveiller. Tu pourras voir leur état, leurs sous-agents et leur contexte en un coup d'œil.",
-                ))
-                .size(13.5)
-                .color(pal().muted),
-            );
+            let description = if other_hosts {
+                tr!(
+                    "Les sessions des autres hôtes sont masquées. Suis ou crée une session sur cet hôte pour la voir ici."
+                )
+            } else {
+                tr!(
+                    "Choisis une ou plusieurs sessions OpenCode à surveiller. Tu pourras voir leur état, leurs sous-agents et leur contexte en un coup d'œil."
+                )
+            };
+            ui.label(RichText::new(description).size(13.5).color(pal().muted));
             ui.add_space(18.0);
             if ui.add(primary_button(tr!("+  Nouvelle session"))).clicked() {
                 self.open_create_dialog(snap);
@@ -791,6 +833,7 @@ impl ManagerApp {
             } else {
                 self.view = View::Detail(t.id.clone());
                 self.input.clear();
+                self.pending_restore = None;
                 self.send(Command::Open(t.id.clone()));
                 self.focus_input = true;
             }
@@ -1041,6 +1084,7 @@ impl ManagerApp {
                                         self.view = View::Detail(child.id.clone());
                                         self.input.clear();
                                         self.focus_input = false;
+                                        self.pending_restore = None;
                                         self.send(Command::Open(child.id.clone()));
                                     }
                                     if response.hovered() {
@@ -2178,7 +2222,10 @@ impl ManagerApp {
                                 }
                             }
                             shown += 1;
-                            let tracked = snap.tracked.iter().any(|t| t.id == session.id);
+                            let tracked = snap
+                                .tracked
+                                .iter()
+                                .any(|t| t.id == session.id && t.host == snap.current_host);
                             Frame::new()
                                 .fill(pal().card)
                                 .corner_radius(CornerRadius::same(9))
@@ -3057,12 +3104,12 @@ mod tests {
 
     #[test]
     fn cards_are_ordered_by_urgency() {
-        let inactive = Tracked::new("inactive".into());
-        let mut running = Tracked::new("running".into());
+        let inactive = Tracked::new("inactive".into(), "local".into());
+        let mut running = Tracked::new("running".into(), "local".into());
         running.running = true;
-        let mut waiting = Tracked::new("waiting".into());
+        let mut waiting = Tracked::new("waiting".into(), "local".into());
         waiting.running = true;
-        let mut retry = Tracked::new("retry".into());
+        let mut retry = Tracked::new("retry".into(), "local".into());
         retry.retry = Some(2);
 
         assert_eq!(card_tone(&waiting, 2), CardTone::Waiting);

@@ -84,6 +84,15 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("synchronisé {}", "synced {}"),
         ("Aucune session suivie", "No tracked sessions"),
         (
+            "Aucune session suivie sur cet hôte",
+            "No tracked sessions on this host",
+        ),
+        ("Hôte : {}", "Host: {}"),
+        (
+            "Les sessions des autres hôtes sont masquées. Suis ou crée une session sur cet hôte pour la voir ici.",
+            "Sessions from other hosts are hidden. Follow or create a session on this host to see it here.",
+        ),
+        (
             "Choisis une ou plusieurs sessions OpenCode à surveiller. Tu pourras voir leur état, leurs sous-agents et leur contexte en un coup d'œil.",
             "Choose one or more OpenCode sessions to monitor. See their status, subagents and context at a glance.",
         ),
