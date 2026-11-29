@@ -18,7 +18,7 @@ use crate::model::{
     ModelInfo, ModelRef, PermissionReq, SessionInfo, compact_json, format_ago, format_duration,
     format_tokens, now_ms, truncate_chars,
 };
-use crate::remote::{ConnectionConfig, RemoteAuth, RemoteConfig};
+use crate::remote::{EnvironmentConfig, RemoteAuth, RemoteConfig};
 use crate::state::{Detail, Shared, Tracked};
 use crate::theme::{global as cli_theme, pal, tint};
 use crate::tr;
@@ -33,52 +33,78 @@ const CARD_MIN_WIDTH: f32 = 330.0;
 #[derive(Clone, PartialEq, Eq)]
 enum View {
     Dashboard,
-    Detail(String),
+    Detail { env: String, id: String },
 }
 
-struct Snapshot {
+struct EnvSnapshot {
+    id: String,
+    label: String,
+    host_label: String,
+    remote: Option<RemoteConfig>,
+    is_local: bool,
     connected: bool,
+    connecting: bool,
     live: bool,
-    service_url: String,
     error: Option<String>,
+    service_url: String,
     tracked: Vec<Tracked>,
-    detail: Option<Arc<Detail>>,
-    catalog: Vec<SessionInfo>,
-    catalog_loading: bool,
-    catalog_error: Option<String>,
-    now: i64,
-    last_sync: i64,
+    active: std::collections::HashSet<String>,
+    pending_permissions: std::collections::HashMap<String, usize>,
     running_count: usize,
     waiting_count: usize,
     inactive_count: usize,
-    active: std::collections::HashSet<String>,
-    pending_permissions: std::collections::HashMap<String, usize>,
+    catalog: Vec<SessionInfo>,
+    catalog_loading: bool,
+    catalog_error: Option<String>,
     models: Vec<ModelInfo>,
     default_model: Option<ModelInfo>,
     models_loading: bool,
     models_error: Option<String>,
+    last_sync: i64,
+}
+
+impl EnvSnapshot {
+    fn is_empty(&self) -> bool {
+        self.tracked.is_empty()
+    }
+}
+
+struct Snapshot {
+    environments: Vec<EnvSnapshot>,
+    tracked: Vec<Tracked>,
+    detail: Option<Arc<Detail>>,
+    now: i64,
     dir_listing: Option<crate::state::DirListing>,
+    dir_env: String,
     create_pending: bool,
     create_error: Option<String>,
     last_directory: Option<String>,
     language: Language,
-    connection: ConnectionConfig,
-    last_remote: Option<RemoteConfig>,
-    remote_connected: bool,
-    remote_label: Option<String>,
-    remote_connecting: bool,
-    remote_error: Option<String>,
-    current_host: String,
-    host_label: String,
-    last_sessions: std::collections::HashMap<String, String>,
     theme_override: Option<String>,
     available_themes: Vec<String>,
+    total_running: usize,
+    total_waiting: usize,
+    total_tracked: usize,
+    connected_envs: usize,
+}
+
+impl Snapshot {
+    fn env(&self, id: &str) -> Option<&EnvSnapshot> {
+        self.environments.iter().find(|env| env.id == id)
+    }
+
+    fn first_env_id(&self) -> String {
+        self.environments
+            .first()
+            .map(|env| env.id.clone())
+            .unwrap_or_else(|| "local".to_string())
+    }
 }
 
 #[derive(Clone)]
 enum ModelTarget {
     Create,
-    Session(String),
+    Session { env: String, id: String },
 }
 
 #[derive(Clone)]
@@ -94,11 +120,14 @@ pub struct ManagerApp {
     picker_open: bool,
     picker_search: String,
     picker_show_all: bool,
+    picker_env: String,
     input: String,
     focus_input: bool,
     confirm_remove: Option<String>,
+    confirm_remove_env: Option<String>,
     markdown_cache: CommonMarkCache,
     create_open: bool,
+    create_env: String,
     create_dir: String,
     create_model: Option<ModelRef>,
     dir_picker_open: bool,
@@ -106,10 +135,8 @@ pub struct ManagerApp {
     dir_show_hidden: bool,
     model_picker: Option<ModelPicker>,
     settings_open: bool,
-    settings_use_remote: bool,
+    settings_name: String,
     settings_remote: RemoteConfig,
-    active_host: Option<String>,
-    pending_restore: Option<String>,
     available_themes: Vec<String>,
     pending_theme: Option<Option<String>>,
 }
@@ -140,11 +167,14 @@ impl ManagerApp {
             picker_open: false,
             picker_search: String::new(),
             picker_show_all: false,
+            picker_env: "local".to_string(),
             input: String::new(),
             focus_input: false,
             confirm_remove: None,
+            confirm_remove_env: None,
             markdown_cache,
             create_open: false,
+            create_env: "local".to_string(),
             create_dir: String::new(),
             create_model: None,
             dir_picker_open: false,
@@ -152,10 +182,8 @@ impl ManagerApp {
             dir_show_hidden: false,
             model_picker: None,
             settings_open: false,
-            settings_use_remote: false,
+            settings_name: String::new(),
             settings_remote: RemoteConfig::default(),
-            active_host: None,
-            pending_restore: None,
             available_themes: crate::theme::available_themes(),
             pending_theme: None,
         }
@@ -165,122 +193,169 @@ impl ManagerApp {
         let _ = self.tx.send(cmd);
     }
 
-    fn open_create_dialog(&mut self, snap: &Snapshot) {
+    fn open_create_dialog(&mut self, snap: &Snapshot, env_id: &str) {
         self.picker_open = false;
         self.create_open = true;
+        self.create_env = env_id.to_string();
         self.create_model = None;
-        self.create_dir = snap
-            .last_directory
-            .clone()
-            .filter(|dir| !dir.trim().is_empty())
-            .or_else(|| {
-                std::env::current_dir()
-                    .ok()
-                    .map(|p| p.to_string_lossy().to_string())
-            })
-            .unwrap_or_default();
+        self.create_dir = if env_id == "local" {
+            snap.last_directory
+                .clone()
+                .filter(|dir| !dir.trim().is_empty())
+                .or_else(|| {
+                    std::env::current_dir()
+                        .ok()
+                        .map(|p| p.to_string_lossy().to_string())
+                })
+                .unwrap_or_default()
+        } else {
+            String::new()
+        };
         if let Ok(mut sh) = self.shared.lock() {
             sh.create_error = None;
         }
-        self.send(Command::RefreshModels);
+        self.send(Command::RefreshModels(env_id.to_string()));
     }
 
     fn open_settings(&mut self, snap: &Snapshot) {
-        self.settings_use_remote = snap.connection.is_remote();
-        self.settings_remote = match &snap.connection {
-            ConnectionConfig::Remote(remote) => remote.clone(),
-            ConnectionConfig::Local => snap.last_remote.clone().unwrap_or_default(),
-        };
+        if self.settings_remote.host.trim().is_empty()
+            && let Some(remote) = snap.environments.iter().find_map(|env| env.remote.as_ref())
+        {
+            self.settings_remote = remote.clone();
+        }
         self.settings_open = true;
     }
 
-    fn open_model_picker(&mut self, session_id: &str) {
+    fn open_model_picker(&mut self, env: &str, session_id: &str) {
         self.model_picker = Some(ModelPicker {
-            target: ModelTarget::Session(session_id.to_string()),
+            target: ModelTarget::Session {
+                env: env.to_string(),
+                id: session_id.to_string(),
+            },
             search: String::new(),
         });
-        self.send(Command::RefreshModels);
+        self.send(Command::RefreshModels(env.to_string()));
+    }
+
+    fn open_picker(&mut self, env: &str) {
+        self.picker_env = env.to_string();
+        self.picker_open = true;
+        self.send(Command::RefreshCatalog(env.to_string()));
     }
 
     fn snapshot(&self) -> Snapshot {
         let sh = self.shared.lock().unwrap();
-        let current_host = sh.current_host_key();
-        let visible: Vec<&Tracked> = sh
-            .tracked
-            .iter()
-            .filter(|tracked| tracked.host == current_host)
-            .collect();
-        // Une permission demandée par un sous-agent bloque aussi la session
-        // parente : on agrège donc les demandes sur tout le sous-arbre suivi.
-        let pending_permissions: std::collections::HashMap<String, usize> = visible
-            .iter()
-            .filter_map(|tracked| {
-                let count = sh.pending_permission_count(&tracked.id);
-                (count > 0).then(|| (tracked.id.clone(), count))
-            })
-            .collect();
-        let waiting_count = visible
-            .iter()
-            .filter(|t| !t.missing && pending_permissions.get(&t.id).copied().unwrap_or(0) > 0)
-            .count();
-        let running_count = visible
-            .iter()
-            .filter(|t| t.running && pending_permissions.get(&t.id).copied().unwrap_or(0) == 0)
-            .count();
-        let inactive_count = visible.len().saturating_sub(waiting_count + running_count);
+        let model_env = if self.create_open {
+            Some(self.create_env.clone())
+        } else {
+            self.model_picker
+                .as_ref()
+                .map(|picker| match &picker.target {
+                    ModelTarget::Create => self.create_env.clone(),
+                    ModelTarget::Session { env, .. } => env.clone(),
+                })
+        };
+        let mut environments = Vec::with_capacity(sh.environments.len());
+        let mut total_running = 0;
+        let mut total_waiting = 0;
+        let mut total_tracked = 0;
+        let mut connected_envs = 0;
+        for env in &sh.environments {
+            if env.connected {
+                connected_envs += 1;
+            }
+            let tracked: Vec<Tracked> = sh
+                .tracked
+                .iter()
+                .filter(|tracked| tracked.host == env.config.id)
+                .cloned()
+                .collect();
+            // Une permission demandée par un sous-agent bloque aussi la session
+            // parente : on agrège donc les demandes sur tout le sous-arbre suivi.
+            let pending_permissions: std::collections::HashMap<String, usize> = tracked
+                .iter()
+                .filter_map(|tracked| {
+                    let count = sh.pending_permission_count(&tracked.id);
+                    (count > 0).then(|| (tracked.id.clone(), count))
+                })
+                .collect();
+            let waiting_count = tracked
+                .iter()
+                .filter(|t| !t.missing && pending_permissions.get(&t.id).copied().unwrap_or(0) > 0)
+                .count();
+            let running_count = tracked
+                .iter()
+                .filter(|t| t.running && pending_permissions.get(&t.id).copied().unwrap_or(0) == 0)
+                .count();
+            let inactive_count = tracked.len().saturating_sub(waiting_count + running_count);
+            total_running += running_count;
+            total_waiting += waiting_count;
+            total_tracked += tracked.len();
+
+            environments.push(EnvSnapshot {
+                id: env.config.id.clone(),
+                label: env.config.label(),
+                host_label: env.config.host_label(),
+                remote: env.config.remote.clone(),
+                is_local: env.config.is_local(),
+                connected: env.connected,
+                connecting: env.connecting,
+                live: env.live,
+                error: env.error.clone(),
+                service_url: env.service_url.clone(),
+                tracked,
+                active: env.active.clone(),
+                pending_permissions,
+                running_count,
+                waiting_count,
+                inactive_count,
+                catalog: if self.picker_open && self.picker_env == env.config.id {
+                    env.catalog.clone()
+                } else {
+                    Vec::new()
+                },
+                catalog_loading: env.catalog_loading,
+                catalog_error: env.catalog_error.clone(),
+                models: if model_env.as_deref() == Some(env.config.id.as_str()) {
+                    env.models.clone()
+                } else {
+                    Vec::new()
+                },
+                default_model: if model_env.as_deref() == Some(env.config.id.as_str()) {
+                    env.default_model.clone()
+                } else {
+                    None
+                },
+                models_loading: env.models_loading,
+                models_error: env.models_error.clone(),
+                last_sync: env.last_sync,
+            });
+        }
         Snapshot {
-            connected: sh.connected,
-            live: sh.live,
-            service_url: sh.service_url.clone(),
-            error: sh.error.clone(),
+            environments,
             tracked: sh.tracked.clone(),
             detail: sh.detail.clone(),
-            catalog: if self.picker_open {
-                sh.catalog.clone()
-            } else {
-                Vec::new()
-            },
-            catalog_loading: sh.catalog_loading,
-            catalog_error: sh.catalog_error.clone(),
             now: now_ms(),
-            last_sync: sh.last_sync,
-            running_count,
-            waiting_count,
-            inactive_count,
-            active: sh.active.clone(),
-            pending_permissions,
-            models: if self.create_open || self.model_picker.is_some() {
-                sh.model_catalog.clone()
-            } else {
-                Vec::new()
-            },
-            default_model: sh.default_model.clone(),
-            models_loading: sh.models_loading,
-            models_error: sh.models_error.clone(),
             dir_listing: if self.dir_picker_open {
                 sh.dir_listing.clone()
             } else {
                 None
             },
+            dir_env: sh.dir_env.clone(),
             create_pending: sh.create_pending,
             create_error: sh.create_error.clone(),
             last_directory: sh.last_directory.clone(),
             language: sh.language,
-            connection: sh.connection.clone(),
-            last_remote: sh.last_remote.clone(),
-            remote_connected: sh.remote_connected,
-            remote_label: sh.remote_label.clone(),
-            remote_connecting: sh.remote_connecting,
-            remote_error: sh.remote_error.clone(),
-            current_host,
-            host_label: sh.connection.host_label(),
-            last_sessions: sh.last_sessions.clone(),
             theme_override: sh.theme_override.clone(),
             available_themes: if self.settings_open {
                 self.available_themes.clone()
             } else {
                 Vec::new()
             },
+            total_running,
+            total_waiting,
+            total_tracked,
+            connected_envs,
         }
     }
 }
@@ -296,15 +371,28 @@ impl eframe::App for ManagerApp {
             self.apply_theme_override(&ctx, theme_override);
         }
 
-        let created = { self.shared.lock().unwrap().created_session.take() };
-        if let Some(id) = created {
+        let created = {
+            let mut sh = self.shared.lock().unwrap();
+            sh.created_session.take().map(|id| {
+                let env = sh
+                    .tracked
+                    .iter()
+                    .find(|tracked| tracked.id == id)
+                    .map(|tracked| tracked.host.clone())
+                    .unwrap_or_else(|| "local".to_string());
+                (env, id)
+            })
+        };
+        if let Some((env, id)) = created {
             self.create_open = false;
             self.dir_picker_open = false;
             self.model_picker = None;
-            self.view = View::Detail(id.clone());
+            self.view = View::Detail {
+                env: env.clone(),
+                id: id.clone(),
+            };
             self.input.clear();
-            self.pending_restore = None;
-            self.send(Command::Open(id));
+            self.send(Command::Open { env, id });
         }
 
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -318,6 +406,8 @@ impl eframe::App for ManagerApp {
                 self.create_open = false;
             } else if self.picker_open {
                 self.picker_open = false;
+            } else if self.confirm_remove_env.is_some() {
+                self.confirm_remove_env = None;
             } else if self.confirm_remove.is_some() {
                 self.confirm_remove = None;
             } else if !matches!(self.view, View::Dashboard) {
@@ -328,36 +418,11 @@ impl eframe::App for ManagerApp {
 
         let snap = self.snapshot();
 
-        // Les sessions sont propres à un hôte. On masque automatiquement les
-        // autres hôtes et, quand on revient sur un hôte connu, on rouvre sa
-        // dernière session.
-        let target_host = snap.current_host.clone();
-        if self.active_host.as_deref() != Some(target_host.as_str()) {
-            self.active_host = Some(target_host.clone());
-            self.pending_restore = Some(target_host.clone());
-            self.view = View::Dashboard;
-            self.input.clear();
-            self.create_open = false;
-            self.dir_picker_open = false;
-            self.model_picker = None;
-            self.picker_open = false;
-            self.confirm_remove = None;
-            self.send(Command::CloseDetail);
-        }
-        if snap.connected && self.pending_restore.as_deref() == Some(target_host.as_str()) {
-            if let Some(last_id) = snap.last_sessions.get(&target_host) {
-                self.view = View::Detail(last_id.clone());
-                self.input.clear();
-                self.send(Command::Open(last_id.clone()));
-            }
-            self.pending_restore = None;
-        }
-
         self.top_bar(ui, &snap);
 
         match self.view.clone() {
             View::Dashboard => self.dashboard(ui, &snap),
-            View::Detail(id) => self.detail_view(ui, &snap, &id),
+            View::Detail { env, id } => self.detail_view(ui, &snap, &env, &id),
         }
 
         let ctx = ui.ctx().clone();
@@ -379,6 +444,9 @@ impl eframe::App for ManagerApp {
 
         if let Some(id) = self.confirm_remove.clone() {
             self.confirm_remove_dialog(&ctx, &snap, &id);
+        }
+        if let Some(env) = self.confirm_remove_env.clone() {
+            self.confirm_remove_env_dialog(&ctx, &snap, &env);
         }
     }
 }
@@ -428,16 +496,11 @@ impl ManagerApp {
 
                     ui.add_space(12.0);
                     connection_pill(ui, snap);
-                    if snap.remote_connecting {
-                        pill(ui, "SSH…", pal().amber);
-                    } else if snap.remote_connected {
-                        pill(ui, "SSH", pal().accent);
-                    }
-                    if snap.waiting_count > 0 {
+                    if snap.total_waiting > 0 {
                         ui.add_space(6.0);
                         pill(
                             ui,
-                            &tr!("{} en attente", snap.waiting_count),
+                            &tr!("{} en attente", snap.total_waiting),
                             pal().amber,
                         );
                     }
@@ -473,7 +536,8 @@ impl ManagerApp {
                             .on_hover_text(tr!("Créer une nouvelle session OpenCode"))
                             .clicked()
                         {
-                            self.open_create_dialog(snap);
+                            let env = snap.first_env_id();
+                            self.open_create_dialog(snap, &env);
                         }
                         if ui
                             .add(Button::new(RichText::new(tr!("Suivre")).size(12.5)))
@@ -483,8 +547,8 @@ impl ManagerApp {
                             self.create_open = false;
                             self.dir_picker_open = false;
                             self.model_picker = None;
-                            self.picker_open = true;
-                            self.send(Command::RefreshCatalog);
+                            let env = snap.first_env_id();
+                            self.open_picker(&env);
                         }
                         if ui
                             .add(Button::new(RichText::new(tr!("Paramètres")).size(12.5)))
@@ -510,142 +574,259 @@ impl ManagerApp {
                     .inner_margin(Margin::symmetric(18, 14)),
             )
             .show(root, |ui| {
-                if let Some(err) = &snap.error {
-                    if error_banner(ui, err, true) {
-                        self.send(Command::Retry);
-                    }
-                    ui.add_space(10.0);
-                }
-
-                let visible: Vec<&Tracked> = snap
-                    .tracked
-                    .iter()
-                    .filter(|tracked| tracked.host == snap.current_host)
-                    .collect();
-
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(tr!("Sessions suivies")).size(17.0).strong());
+                    ui.label(RichText::new(tr!("Tableau de bord")).size(17.0).strong());
                     ui.add_space(4.0);
                     pill(
                         ui,
-                        &format!("{}", visible.len()),
-                        if visible.is_empty() {
+                        &format!("{}", snap.total_tracked),
+                        if snap.total_tracked == 0 {
                             pal().muted
                         } else {
                             pal().accent
                         },
                     );
-                    pill(ui, &tr!("Hôte : {}", snap.host_label), pal().muted);
-                    if snap.waiting_count > 0 {
-                        pill(ui, &tr!("{} en attente", snap.waiting_count), pal().amber);
+                    pill(
+                        ui,
+                        &tr!(
+                            "{} / {} environnement(s) connecté(s)",
+                            snap.connected_envs,
+                            snap.environments.len()
+                        ),
+                        if snap.connected_envs == snap.environments.len() {
+                            pal().green
+                        } else if snap.connected_envs == 0 {
+                            pal().red
+                        } else {
+                            pal().amber
+                        },
+                    );
+                    if snap.total_waiting > 0 {
+                        pill(ui, &tr!("{} en attente", snap.total_waiting), pal().amber);
                     }
-                    if snap.running_count > 0 {
-                        pill(ui, &tr!("{} en cours", snap.running_count), pal().green);
-                    }
-                    if snap.inactive_count > 0 {
-                        pill(ui, &tr!("{} inactive(s)", snap.inactive_count), pal().muted);
+                    if snap.total_running > 0 {
+                        pill(ui, &tr!("{} en cours", snap.total_running), pal().green);
                     }
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let synced = if snap.last_sync == 0 {
-                            tr!("synchronisation…").to_string()
-                        } else {
-                            tr!("synchronisé {}", format_ago(snap.last_sync, snap.now))
-                        };
-                        ui.label(RichText::new(synced).size(11.0).color(pal().faint));
+                        ui.label(
+                            RichText::new(tr!("Les sessions sont regroupées par environnement"))
+                                .size(10.5)
+                                .color(pal().faint),
+                        );
                     });
                 });
-                ui.add_space(12.0);
-
-                if visible.is_empty() {
-                    self.empty_state(ui, snap, !snap.tracked.is_empty());
-                    return;
-                }
+                ui.add_space(10.0);
 
                 ScrollArea::vertical()
                     .id_salt("dashboard_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let spacing = 14.0;
-                        let avail = ui.available_width();
-                        let cols = (((avail + spacing) / (CARD_MIN_WIDTH + spacing)).floor()
-                            as usize)
-                            .max(1);
-                        let width = if cols <= 1 {
-                            avail
-                        } else {
-                            (avail - spacing * (cols as f32 - 1.0)) / cols as f32
-                        };
-                        ui.spacing_mut().item_spacing = vec2(spacing, spacing);
-                        let mut cards: Vec<(&Tracked, usize)> = visible
-                            .iter()
-                            .copied()
-                            .map(|tracked| {
-                                let permissions = snap
-                                    .pending_permissions
-                                    .get(&tracked.id)
-                                    .copied()
-                                    .unwrap_or(0);
-                                (tracked, permissions)
-                            })
-                            .collect();
-                        // Ordre d'importance : action requise, puis en cours,
-                        // puis inactives. Le tri est stable à l'intérieur de
-                        // chaque groupe.
-                        cards.sort_by_key(|(tracked, permissions)| {
-                            card_priority(tracked, *permissions)
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for (tracked, permissions) in cards {
-                                self.session_card(ui, tracked, width, snap.now, permissions);
-                            }
-                        });
+                        for env in &snap.environments {
+                            self.environment_section(ui, env, snap);
+                            ui.add_space(16.0);
+                        }
                     });
             });
     }
 
-    fn empty_state(&mut self, ui: &mut Ui, snap: &Snapshot, other_hosts: bool) {
-        ui.add_space(60.0);
-        ui.vertical_centered(|ui| {
-            let title = if other_hosts {
-                tr!("Aucune session suivie sur cet hôte")
-            } else {
-                tr!("Aucune session suivie")
-            };
-            ui.label(RichText::new(title).size(23.0).strong().color(pal().text));
-            ui.add_space(6.0);
-            let description = if other_hosts {
-                tr!(
-                    "Les sessions des autres hôtes sont masquées. Suis ou crée une session sur cet hôte pour la voir ici."
-                )
-            } else {
-                tr!(
-                    "Choisis une ou plusieurs sessions OpenCode à surveiller. Tu pourras voir leur état, leurs sous-agents et leur contexte en un coup d'œil."
-                )
-            };
-            ui.label(RichText::new(description).size(13.5).color(pal().muted));
-            ui.add_space(18.0);
-            if ui.add(primary_button(tr!("+  Nouvelle session"))).clicked() {
-                self.open_create_dialog(snap);
-            }
-            ui.add_space(6.0);
-            if ui.button(tr!("Suivre une session existante")).clicked() {
-                self.picker_open = true;
-                self.send(Command::RefreshCatalog);
-            }
-            if !snap.connected {
-                ui.add_space(14.0);
-                ui.label(
-                    RichText::new(
-                        "Le service OpenCode n'est pas joignable. Lance `opencode` puis clique sur Réessayer.",
-                    )
-                    .size(12.5)
-                    .color(pal().amber),
-                );
-                if ui.button(tr!("Réessayer la connexion")).clicked() {
-                    self.send(Command::Retry);
+    /// Une section délimitée par environnement : en-tête, actions et grille de
+    /// cartes. L'environnement local est toujours affiché en premier.
+    fn environment_section(&mut self, ui: &mut Ui, env: &EnvSnapshot, snap: &Snapshot) {
+        Frame::new()
+            .fill(pal().panel)
+            .corner_radius(CornerRadius::same(12))
+            .inner_margin(Margin::symmetric(12, 10))
+            .stroke(Stroke::new(1.0, pal().border))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                let (state_color, state_label, pulse) = if env.connecting {
+                    (pal().amber, tr!("Connexion…"), true)
+                } else if env.connected {
+                    (pal().green, tr!("Connecté"), env.live)
+                } else if env.error.is_some() {
+                    (pal().red, tr!("Erreur"), false)
+                } else {
+                    (pal().faint, tr!("Hors ligne"), false)
+                };
+
+                ui.horizontal(|ui| {
+                    status_dot(ui, state_color, pulse);
+                    ui.label(
+                        RichText::new(&env.label)
+                            .size(16.0)
+                            .strong()
+                            .color(pal().text),
+                    );
+                    pill(
+                        ui,
+                        if env.is_local {
+                            tr!("LOCAL")
+                        } else {
+                            tr!("SSH")
+                        },
+                        if env.is_local {
+                            pal().accent
+                        } else {
+                            pal().muted
+                        },
+                    );
+                    ui.label(RichText::new(&env.host_label).size(10.0).color(pal().faint));
+                    ui.add_space(4.0);
+                    if env.waiting_count > 0 {
+                        pill(ui, &tr!("{} en attente", env.waiting_count), pal().amber);
+                    }
+                    if env.running_count > 0 {
+                        pill(ui, &tr!("{} en cours", env.running_count), pal().green);
+                    }
+                    if env.inactive_count > 0 {
+                        pill(ui, &tr!("{} inactive(s)", env.inactive_count), pal().muted);
+                    }
+                    if !env.tracked.is_empty() {
+                        pill(ui, &format!("{}", env.tracked.len()), pal().accent);
+                    }
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if !env.is_local {
+                            if ui
+                                .add(
+                                    Button::new(
+                                        RichText::new(tr!("Quitter")).size(11.5).color(pal().red),
+                                    )
+                                    .fill(pal().red.gamma_multiply(0.08))
+                                    .corner_radius(7),
+                                )
+                                .on_hover_text(tr!(
+                                    "Retirer cet environnement et ses sessions du tableau de bord"
+                                ))
+                                .clicked()
+                            {
+                                self.confirm_remove_env = Some(env.id.clone());
+                            }
+                            if env.connected {
+                                if ui
+                                    .add(Button::new(RichText::new(tr!("Déconnecter")).size(11.5)))
+                                    .on_hover_text(tr!(
+                                        "Couper la connexion sans oublier les sessions suivies"
+                                    ))
+                                    .clicked()
+                                {
+                                    self.send(Command::DisconnectEnvironment(env.id.clone()));
+                                }
+                            } else if ui
+                                .add(Button::new(RichText::new(tr!("Reconnecter")).size(11.5)))
+                                .clicked()
+                            {
+                                self.send(Command::ConnectEnvironment(env.id.clone()));
+                            }
+                        }
+                        if ui
+                            .add(Button::new(RichText::new(tr!("Suivre")).size(11.5)))
+                            .clicked()
+                        {
+                            self.open_picker(&env.id);
+                        }
+                        if ui.add(primary_button(tr!("+  Nouvelle"))).clicked() {
+                            self.open_create_dialog(snap, &env.id);
+                        }
+                    });
+                });
+
+                ui.add_space(2.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(state_label)
+                            .size(10.5)
+                            .strong()
+                            .color(state_color),
+                    );
+                    if env.live {
+                        ui.label(
+                            RichText::new(tr!("•  temps réel"))
+                                .size(9.5)
+                                .color(pal().faint),
+                        );
+                    }
+                    if !env.service_url.is_empty() {
+                        ui.label(RichText::new(&env.service_url).size(9.5).color(pal().faint));
+                    }
+                    if env.last_sync > 0 {
+                        ui.label(
+                            RichText::new(tr!(
+                                "synchronisé {}",
+                                format_ago(env.last_sync, snap.now)
+                            ))
+                            .size(9.5)
+                            .color(pal().faint),
+                        );
+                    }
+                });
+
+                if let Some(err) = &env.error {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.add(
+                            Label::new(RichText::new(err).size(11.0).color(pal().red))
+                                .wrap_mode(TextWrapMode::Wrap),
+                        );
+                        if ui
+                            .add(Button::new(RichText::new(tr!("Réessayer")).size(11.0)))
+                            .clicked()
+                        {
+                            self.send(Command::Retry(env.id.clone()));
+                        }
+                    });
                 }
-            }
-        });
+
+                ui.add_space(8.0);
+
+                if env.is_empty() {
+                    Frame::new()
+                        .fill(pal().bg)
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(12, 14))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.label(
+                                RichText::new(tr!("Aucune session suivie sur cet environnement."))
+                                    .size(12.0)
+                                    .color(pal().muted),
+                            );
+                        });
+                    return;
+                }
+
+                let spacing = 14.0;
+                let avail = ui.available_width();
+                let cols =
+                    (((avail + spacing) / (CARD_MIN_WIDTH + spacing)).floor() as usize).max(1);
+                let width = if cols <= 1 {
+                    avail
+                } else {
+                    (avail - spacing * (cols as f32 - 1.0)) / cols as f32
+                };
+                ui.spacing_mut().item_spacing = vec2(spacing, spacing);
+                let mut cards: Vec<(&Tracked, usize)> = env
+                    .tracked
+                    .iter()
+                    .map(|tracked| {
+                        let permissions = env
+                            .pending_permissions
+                            .get(&tracked.id)
+                            .copied()
+                            .unwrap_or(0);
+                        (tracked, permissions)
+                    })
+                    .collect();
+                // Ordre d'importance : action requise, puis en cours,
+                // puis inactives. Le tri est stable à l'intérieur de chaque groupe.
+                cards.sort_by_key(|(tracked, permissions)| card_priority(tracked, *permissions));
+                ui.horizontal_wrapped(|ui| {
+                    for (tracked, permissions) in cards {
+                        self.session_card(ui, tracked, width, snap.now, permissions);
+                    }
+                });
+            });
     }
 
     fn session_card(
@@ -854,10 +1035,15 @@ impl ManagerApp {
             if t.missing {
                 self.confirm_remove = Some(t.id.clone());
             } else {
-                self.view = View::Detail(t.id.clone());
+                self.view = View::Detail {
+                    env: t.host.clone(),
+                    id: t.id.clone(),
+                };
                 self.input.clear();
-                self.pending_restore = None;
-                self.send(Command::Open(t.id.clone()));
+                self.send(Command::Open {
+                    env: t.host.clone(),
+                    id: t.id.clone(),
+                });
                 self.focus_input = true;
             }
         }
@@ -871,12 +1057,12 @@ impl ManagerApp {
     // Vue détaillée
     // -----------------------------------------------------------------------
 
-    fn detail_view(&mut self, root: &mut Ui, snap: &Snapshot, id: &str) {
+    fn detail_view(&mut self, root: &mut Ui, snap: &Snapshot, env: &str, id: &str) {
         let detail: Arc<Detail> = snap
             .detail
             .clone()
-            .filter(|d| d.id == id)
-            .unwrap_or_else(|| Arc::new(Detail::new(id.to_string())));
+            .filter(|d| d.id == id && d.host == env)
+            .unwrap_or_else(|| Arc::new(Detail::new(env.to_string(), id.to_string())));
 
         let effective_waiting = self
             .shared
@@ -884,8 +1070,9 @@ impl ManagerApp {
             .unwrap()
             .pending_permission_count(&detail.id);
         let child_waiting = effective_waiting.saturating_sub(detail.permissions.len());
+        let connected = snap.env(env).is_some_and(|e| e.connected);
 
-        self.detail_side_panel(root, &detail, snap.now, snap.connected, effective_waiting);
+        self.detail_side_panel(root, &detail, snap.now, connected, effective_waiting);
         self.composer(root, &detail, snap.now, child_waiting);
         self.detail_chat(root, &detail, snap.now, effective_waiting);
     }
@@ -954,7 +1141,10 @@ impl ManagerApp {
                                 )
                                 .clicked()
                             {
-                                self.send(Command::Interrupt(d.id.clone()));
+                                self.send(Command::Interrupt {
+                                    env: d.host.clone(),
+                                    id: d.id.clone(),
+                                });
                             }
                             ui.add_space(6.0);
                         }
@@ -1024,7 +1214,7 @@ impl ManagerApp {
                                 )
                                 .on_hover_text(tr!("Changer de modèle"));
                             if response.clicked() {
-                                self.open_model_picker(&d.id);
+                                self.open_model_picker(&d.host, &d.id);
                             }
                             if response.hovered() {
                                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1104,11 +1294,16 @@ impl ManagerApp {
                                             tr!("Ouvrir cette sous-session")
                                         ));
                                     if response.clicked() {
-                                        self.view = View::Detail(child.id.clone());
+                                        self.view = View::Detail {
+                                            env: d.host.clone(),
+                                            id: child.id.clone(),
+                                        };
                                         self.input.clear();
                                         self.focus_input = false;
-                                        self.pending_restore = None;
-                                        self.send(Command::Open(child.id.clone()));
+                                        self.send(Command::Open {
+                                            env: d.host.clone(),
+                                            id: child.id.clone(),
+                                        });
                                     }
                                     if response.hovered() {
                                         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1196,7 +1391,7 @@ impl ManagerApp {
                                     )
                                     .on_hover_text(tr!("Changer de modèle"));
                                 if response.clicked() {
-                                    self.open_model_picker(&d.id);
+                                    self.open_model_picker(&d.host, &d.id);
                                 }
                                 if response.hovered() {
                                     ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1325,7 +1520,7 @@ impl ManagerApp {
                 if !d.permissions.is_empty() {
                     let shown = d.permissions.len().min(2);
                     for permission in d.permissions.iter().take(shown) {
-                        permission_card(ui, permission, d.id.as_str(), &self.tx);
+                        permission_card(ui, permission, &d.host, d.id.as_str(), &self.tx);
                     }
                     if d.permissions.len() > shown {
                         ui.label(
@@ -1398,7 +1593,10 @@ impl ManagerApp {
                                 )
                                 .clicked()
                             {
-                                self.send(Command::Interrupt(d.id.clone()));
+                                self.send(Command::Interrupt {
+                                    env: d.host.clone(),
+                                    id: d.id.clone(),
+                                });
                             }
                         } else {
                             ui.label(
@@ -1414,6 +1612,7 @@ impl ManagerApp {
                     let text = self.input.trim().to_string();
                     if !text.is_empty() {
                         self.send(Command::Send {
+                            env: d.host.clone(),
                             id: d.id.clone(),
                             text,
                         });
@@ -1433,6 +1632,8 @@ impl ManagerApp {
         let mut browse = false;
         let mut pick_model = false;
         let mut create = false;
+        let mut switch_env: Option<String> = None;
+        let mut reload_models = false;
 
         egui::Window::new(tr!("Nouvelle session"))
             .open(&mut open)
@@ -1451,13 +1652,62 @@ impl ManagerApp {
                 ui.set_width(570.0);
                 ui.label(
                     RichText::new(tr!(
-                        "Une nouvelle session OpenCode sera créée dans le répertoire choisi, puis ajoutée au tableau de bord.",
+                        "La session sera créée sur l'environnement et dans le répertoire choisis, puis ajoutée au tableau de bord.",
                     ))
                     .size(12.0)
                     .color(pal().muted),
                 );
                 ui.add_space(12.0);
 
+                ui.label(
+                    RichText::new(tr!("ENVIRONNEMENT"))
+                        .size(10.5)
+                        .strong()
+                        .color(pal().faint),
+                );
+                ui.add_space(4.0);
+                let selected_label = snap
+                    .env(&self.create_env)
+                    .map(|env| env.label.clone())
+                    .unwrap_or_else(|| self.create_env.clone());
+                egui::ComboBox::from_id_salt("create_env_choice")
+                    .selected_text(selected_label)
+                    .width(430.0)
+                    .show_ui(ui, |ui| {
+                        for env in &snap.environments {
+                            let label = format!(
+                                "{}  ({})",
+                                env.label,
+                                if env.is_local { tr!("local") } else { tr!("SSH") }
+                            );
+                            if ui
+                                .selectable_label(env.id == self.create_env, label)
+                                .clicked()
+                                && env.id != self.create_env
+                            {
+                                switch_env = Some(env.id.clone());
+                            }
+                        }
+                    });
+                let env_snap = snap.env(&self.create_env);
+                if let Some(env) = env_snap {
+                    ui.label(
+                        RichText::new(env.host_label.clone())
+                            .size(10.0)
+                            .color(pal().faint),
+                    );
+                    if !env.connected {
+                        ui.label(
+                            RichText::new(tr!(
+                                "Cet environnement n'est pas connecté : la création échouera tant que la connexion n'est pas rétablie."
+                            ))
+                            .size(10.5)
+                            .color(pal().amber),
+                        );
+                    }
+                }
+
+                ui.add_space(12.0);
                 ui.label(
                     RichText::new(tr!("RÉPERTOIRE DE TRAVAIL"))
                         .size(10.5)
@@ -1484,7 +1734,7 @@ impl ManagerApp {
                         .color(pal().faint),
                 );
                 ui.add_space(4.0);
-                let label = selected_model_label(snap, &self.create_model);
+                let label = selected_model_label(snap, &self.create_env, &self.create_model);
                 if ui
                     .add(
                         Button::new(
@@ -1499,30 +1749,32 @@ impl ManagerApp {
                 {
                     pick_model = true;
                 }
-                if let Some(default) = &snap.default_model
-                    && self.create_model.is_none()
-                {
-                    ui.label(
-                        RichText::new(tr!(
-                            "Défaut global : {} — le défaut du projet choisi reste prioritaire.",
-                            default.name
-                        ))
-                        .size(10.5)
-                        .color(pal().faint),
-                    );
-                }
-                if snap.models_loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
+                if let Some(env) = env_snap {
+                    if let Some(default) = &env.default_model
+                        && self.create_model.is_none()
+                    {
                         ui.label(
-                            RichText::new(tr!("Chargement des modèles…"))
-                                .size(10.5)
-                                .color(pal().muted),
+                            RichText::new(tr!(
+                                "Défaut de cet environnement : {} — le défaut du projet choisi reste prioritaire.",
+                                default.name
+                            ))
+                            .size(10.5)
+                            .color(pal().faint),
                         );
-                    });
-                }
-                if let Some(err) = &snap.models_error {
-                    ui.label(RichText::new(err).size(10.5).color(pal().red));
+                    }
+                    if env.models_loading {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(tr!("Chargement des modèles…"))
+                                    .size(10.5)
+                                    .color(pal().muted),
+                            );
+                        });
+                    }
+                    if let Some(err) = &env.models_error {
+                        ui.label(RichText::new(err).size(10.5).color(pal().red));
+                    }
                 }
 
                 if let Some(err) = &snap.create_error {
@@ -1553,6 +1805,17 @@ impl ManagerApp {
                 });
             });
 
+        if let Some(env) = switch_env {
+            if env != self.create_env {
+                self.create_dir.clear();
+            }
+            self.create_env = env;
+            self.create_model = None;
+            reload_models = true;
+        }
+        if reload_models {
+            self.send(Command::RefreshModels(self.create_env.clone()));
+        }
         if browse {
             let start = if self.create_dir.trim().is_empty() {
                 std::env::current_dir()
@@ -1564,17 +1827,21 @@ impl ManagerApp {
             };
             self.dir_picker_open = true;
             self.dir_path = start.clone();
-            self.send(Command::ListDir(start));
+            self.send(Command::ListDir {
+                env: self.create_env.clone(),
+                path: start,
+            });
         }
         if pick_model {
             self.model_picker = Some(ModelPicker {
                 target: ModelTarget::Create,
                 search: String::new(),
             });
-            self.send(Command::RefreshModels);
+            self.send(Command::RefreshModels(self.create_env.clone()));
         }
         if create {
             self.send(Command::CreateSession {
+                env: self.create_env.clone(),
                 directory: self.create_dir.trim().to_string(),
                 model: self.create_model.clone(),
             });
@@ -1583,6 +1850,22 @@ impl ManagerApp {
     }
 
     fn dir_picker(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let env_id = self.create_env.clone();
+        let env_label = snap
+            .env(&env_id)
+            .map(|env| format!("{} · {}", env.label, env.host_label))
+            .unwrap_or_else(|| env_id.clone());
+        let home_dir = snap
+            .env(&env_id)
+            .and_then(|env| env.remote.as_ref())
+            .map(|remote| {
+                if remote.user.trim() == "root" {
+                    "/root".to_string()
+                } else {
+                    format!("/home/{}", remote.user.trim())
+                }
+            })
+            .or_else(|| std::env::var("HOME").ok());
         let mut open = self.dir_picker_open;
         let mut cancel = false;
         let mut go: Option<String> = None;
@@ -1603,6 +1886,12 @@ impl ManagerApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(550.0);
+                ui.label(
+                    RichText::new(tr!("Environnement : {}", env_label))
+                        .size(10.5)
+                        .color(pal().faint),
+                );
+                ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     let response = ui.add(
                         TextEdit::singleline(&mut self.dir_path)
@@ -1627,7 +1916,7 @@ impl ManagerApp {
                         go = Some(parent);
                     }
                     if ui.button(tr!("Maison")).clicked()
-                        && let Ok(home) = std::env::var("HOME")
+                        && let Some(home) = home_dir.clone()
                     {
                         go = Some(home);
                     }
@@ -1638,7 +1927,10 @@ impl ManagerApp {
                 });
                 ui.add_space(6.0);
 
-                let listing = snap.dir_listing.clone();
+                let listing = snap
+                    .dir_listing
+                    .clone()
+                    .filter(|_| snap.dir_env == self.create_env);
                 if let Some(listing) = &listing {
                     ui.label(
                         RichText::new(&listing.path)
@@ -1723,7 +2015,7 @@ impl ManagerApp {
 
         if let Some(path) = go {
             self.dir_path = path.clone();
-            self.send(Command::ListDir(path));
+            self.send(Command::ListDir { env: env_id, path });
         }
         if let Some(path) = choose {
             self.create_dir = path;
@@ -1741,9 +2033,20 @@ impl ManagerApp {
         let mut open = true;
         let mut chosen: Option<Option<ModelRef>> = None;
 
+        let target_env = match &picker.target {
+            ModelTarget::Create => self.create_env.clone(),
+            ModelTarget::Session { env, .. } => env.clone(),
+        };
+        let env_snap = snap.env(&target_env);
+        let models: &[ModelInfo] = env_snap.map(|env| env.models.as_slice()).unwrap_or(&[]);
+        let loading = env_snap
+            .map(|env| env.models_loading || (env.models.is_empty() && env.models_error.is_none()))
+            .unwrap_or(false);
+        let models_error = env_snap.and_then(|env| env.models_error.clone());
+
         let current = match &picker.target {
             ModelTarget::Create => self.create_model.clone(),
-            ModelTarget::Session(id) => current_model_ref(snap, id),
+            ModelTarget::Session { env, id } => current_model_ref(snap, env, id),
         };
 
         egui::Window::new(tr!("Choisir un modèle"))
@@ -1761,6 +2064,17 @@ impl ManagerApp {
             )
             .show(ctx, |ui| {
                 ui.set_width(550.0);
+                ui.label(
+                    RichText::new(tr!(
+                        "Environnement : {}",
+                        env_snap
+                            .map(|env| env.label.clone())
+                            .unwrap_or(target_env.clone())
+                    ))
+                    .size(10.5)
+                    .color(pal().faint),
+                );
+                ui.add_space(4.0);
                 ui.add(
                     TextEdit::singleline(&mut picker.search)
                         .hint_text(tr!("Rechercher un modèle, un provider…"))
@@ -1796,7 +2110,7 @@ impl ManagerApp {
                     );
                 }
 
-                if models_pending(snap) {
+                if loading {
                     ui.horizontal(|ui| {
                         ui.spinner();
                         ui.label(
@@ -1806,7 +2120,7 @@ impl ManagerApp {
                         );
                     });
                 }
-                if let Some(err) = &snap.models_error {
+                if let Some(err) = &models_error {
                     ui.label(RichText::new(err).size(10.5).color(pal().red));
                 }
 
@@ -1817,7 +2131,7 @@ impl ManagerApp {
                     .max_height(400.0)
                     .show(ui, |ui| {
                         let mut shown = 0usize;
-                        for model in &snap.models {
+                        for model in models {
                             if !query.is_empty() {
                                 let hay =
                                     format!("{} {} {}", model.name, model.id, model.provider_id)
@@ -1848,7 +2162,7 @@ impl ManagerApp {
                                 }
                             });
                         }
-                        if shown == 0 && !models_pending(snap) {
+                        if shown == 0 && !loading {
                             ui.label(
                                 RichText::new(tr!("Aucun modèle ne correspond."))
                                     .size(11.0)
@@ -1861,9 +2175,10 @@ impl ManagerApp {
         if let Some(choice) = chosen {
             match &picker.target {
                 ModelTarget::Create => self.create_model = choice,
-                ModelTarget::Session(id) => {
+                ModelTarget::Session { env, id } => {
                     if let Some(model) = choice {
                         self.send(Command::SetModel {
+                            env: env.clone(),
                             session_id: id.clone(),
                             model,
                         });
@@ -1911,12 +2226,16 @@ impl ManagerApp {
         let mut open = self.settings_open;
         let mut close = false;
         let mut language = snap.language;
+        let mut add_env = false;
+        let mut remove_env: Option<String> = None;
+        let mut connect_env: Option<String> = None;
+        let mut disconnect_env: Option<String> = None;
 
         egui::Window::new(tr!("Paramètres"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(600.0)
+            .default_width(640.0)
             .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
             .frame(
                 Frame::new()
@@ -1929,197 +2248,152 @@ impl ManagerApp {
                 ScrollArea::vertical()
                     .id_salt("settings_scroll")
                     .auto_shrink([false, false])
-                    .max_height(620.0)
+                    .max_height(650.0)
                     .show(ui, |ui| {
-                        ui.set_width(560.0);
+                        ui.set_width(590.0);
 
-                        // --- Connexion -------------------------------------
+                        // --- Environnements --------------------------------
                         ui.label(
-                            RichText::new(tr!("Connexion"))
+                            RichText::new(tr!("Environnements"))
                                 .size(11.0)
                                 .strong()
                                 .color(pal().faint),
                         );
-                        ui.add_space(6.0);
-                        ui.radio_value(&mut self.settings_use_remote, false, tr!("Local"));
-                        ui.radio_value(
-                            &mut self.settings_use_remote,
-                            true,
-                            tr!("Distant (SSH)"),
+                        ui.label(
+                            RichText::new(tr!(
+                                "Le local est toujours présent. Chaque environnement SSH ajoute ses propres sessions, affichées dans une section séparée."
+                            ))
+                            .size(10.5)
+                            .color(pal().muted),
                         );
+                        ui.add_space(6.0);
 
-                        if self.settings_use_remote {
-                            let remote = &mut self.settings_remote;
-                            ui.add_space(8.0);
-                            ui.horizontal(|ui| {
-                                ui.label(tr!("Hôte"));
-                                ui.add(
-                                    TextEdit::singleline(&mut remote.host)
-                                        .hint_text(tr!("hôte ou IP"))
-                                        .desired_width(240.0),
-                                );
-                                ui.label(tr!("Port"));
-                                ui.add(
-                                    egui::DragValue::new(&mut remote.port)
-                                        .range(1..=65535),
-                                );
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(tr!("Utilisateur"));
-                                ui.add(
-                                    TextEdit::singleline(&mut remote.user)
-                                        .desired_width(240.0),
-                                );
-                            });
-
-                            ui.add_space(6.0);
-                            ui.label(
-                                RichText::new(tr!("Authentification"))
-                                    .size(10.0)
-                                    .color(pal().faint),
-                            );
-                            let is_key = matches!(remote.auth, RemoteAuth::Key { .. });
-                            let mut key_auth = is_key;
-                            ui.radio_value(&mut key_auth, true, tr!("Clé privée"));
-                            ui.radio_value(&mut key_auth, false, tr!("Mot de passe"));
-                            if key_auth != is_key {
-                                remote.auth = if key_auth {
-                                    RemoteAuth::Key {
-                                        path: "~/.ssh/id_ed25519".to_string(),
-                                        passphrase: None,
-                                    }
-                                } else {
-                                    RemoteAuth::Password {
-                                        password: String::new(),
-                                    }
-                                };
-                            }
-
-                            match &mut remote.auth {
-                                RemoteAuth::Key { path, passphrase } => {
+                        for env in &snap.environments {
+                            Frame::new()
+                                .fill(pal().bg)
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin::symmetric(10, 7))
+                                .stroke(Stroke::new(1.0, pal().border))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        ui.label(tr!("Clé privée"));
-                                        ui.add(
-                                            TextEdit::singleline(path)
-                                                .hint_text("~/.ssh/id_ed25519")
-                                                .desired_width(330.0),
+                                        let (color, pulse) = if env.connecting {
+                                            (pal().amber, true)
+                                        } else if env.connected {
+                                            (pal().green, env.live)
+                                        } else if env.error.is_some() {
+                                            (pal().red, false)
+                                        } else {
+                                            (pal().faint, false)
+                                        };
+                                        status_dot(ui, color, pulse);
+                                        ui.label(
+                                            RichText::new(&env.label)
+                                                .size(13.0)
+                                                .strong()
+                                                .color(pal().text),
+                                        );
+                                        pill(
+                                            ui,
+                                            if env.is_local { tr!("LOCAL") } else { tr!("SSH") },
+                                            if env.is_local { pal().accent } else { pal().muted },
+                                        );
+                                        ui.label(
+                                            RichText::new(&env.host_label)
+                                                .size(10.0)
+                                                .color(pal().faint),
+                                        );
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if !env.is_local {
+                                                    if ui
+                                                        .add(
+                                                            Button::new(
+                                                                RichText::new(tr!("Retirer"))
+                                                                    .size(11.0)
+                                                                    .color(pal().red),
+                                                            )
+                                                            .fill(pal().red.gamma_multiply(0.08))
+                                                            .corner_radius(6),
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        remove_env = Some(env.id.clone());
+                                                    }
+                                                    if env.connected {
+                                                        if ui
+                                                            .add(Button::new(
+                                                                RichText::new(tr!("Déconnecter"))
+                                                                    .size(11.0),
+                                                            ))
+                                                            .clicked()
+                                                        {
+                                                            disconnect_env = Some(env.id.clone());
+                                                        }
+                                                    } else if ui
+                                                        .add(Button::new(
+                                                            RichText::new(tr!("Connecter"))
+                                                                .size(11.0),
+                                                        ))
+                                                        .clicked()
+                                                    {
+                                                        connect_env = Some(env.id.clone());
+                                                    }
+                                                }
+                                            },
                                         );
                                     });
-                                    let mut pass = passphrase.clone().unwrap_or_default();
-                                    ui.horizontal(|ui| {
-                                        ui.label(tr!("Phrase de passe"));
-                                        if ui
-                                            .add(
-                                                TextEdit::singleline(&mut pass)
-                                                    .password(true)
-                                                    .desired_width(300.0),
-                                            )
-                                            .changed()
-                                        {
-                                            *passphrase = if pass.is_empty() {
-                                                None
-                                            } else {
-                                                Some(pass)
-                                            };
-                                        }
-                                    });
-                                }
-                                RemoteAuth::Password { password } => {
-                                    ui.horizontal(|ui| {
-                                        ui.label(tr!("Mot de passe"));
-                                        ui.add(
-                                            TextEdit::singleline(password)
-                                                .password(true)
-                                                .desired_width(330.0),
+                                    if let Some(err) = &env.error {
+                                        ui.label(
+                                            RichText::new(err).size(10.0).color(pal().red),
                                         );
-                                    });
-                                }
-                            }
-
-                            ui.add_space(4.0);
-                            let mut service_file =
-                                remote.service_file.clone().unwrap_or_default();
-                            ui.horizontal(|ui| {
-                                ui.label(tr!("Fichier service distant"));
-                                if ui
-                                    .add(
-                                        TextEdit::singleline(&mut service_file)
-                                            .hint_text("auto")
-                                            .desired_width(330.0),
-                                    )
-                                    .changed()
-                                {
-                                    remote.service_file = if service_file.trim().is_empty() {
-                                        None
-                                    } else {
-                                        Some(service_file)
-                                    };
-                                }
-                            });
-                            ui.label(
-                                RichText::new(tr!(
-                                    "La clé d'hôte est vérifiée via ~/.ssh/known_hosts (TOFU)."
-                                ))
-                                .size(10.0)
-                                .color(pal().faint),
-                            );
-                            ui.label(
-                                RichText::new(tr!(
-                                    "Le mot de passe SSH est stocké dans le fichier de configuration local (chmod 600)."
-                                ))
-                                .size(10.0)
-                                .color(pal().faint),
-                            );
-
-                            if snap.remote_connecting {
-                                ui.horizontal(|ui| {
-                                    ui.spinner();
-                                    ui.label(
-                                        RichText::new(tr!("Connexion SSH…"))
-                                            .size(11.0)
-                                            .color(pal().muted),
-                                    );
+                                    }
                                 });
-                            }
-                            if let Some(err) = &snap.remote_error {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} {}",
-                                        tr!("Erreur de connexion"),
-                                        err
-                                    ))
-                                    .size(10.5)
-                                    .color(pal().red),
-                                );
-                            } else if snap.remote_connected
-                                && let Some(label) = &snap.remote_label
-                            {
-                                ui.label(
-                                    RichText::new(tr!("Connecté à {}", label))
-                                        .size(10.5)
-                                        .color(pal().green),
-                                );
-                            }
+                            ui.add_space(4.0);
                         }
 
-                        let connection = if self.settings_use_remote {
-                            ConnectionConfig::Remote(self.settings_remote.clone())
-                        } else {
-                            ConnectionConfig::Local
-                        };
-                        let can_apply = !snap.remote_connecting
-                            && (!self.settings_use_remote
-                                || (!self.settings_remote.host.trim().is_empty()
-                                    && !self.settings_remote.user.trim().is_empty()));
-                        ui.add_space(8.0);
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(tr!("Ajouter un environnement SSH"))
+                                .size(11.0)
+                                .strong()
+                                .color(pal().faint),
+                        );
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            ui.label(tr!("Nom"));
+                            ui.add(
+                                TextEdit::singleline(&mut self.settings_name)
+                                    .hint_text(tr!("facultatif (ex. serveur de build)"))
+                                    .desired_width(300.0),
+                            );
+                        });
+                        remote_form(ui, &mut self.settings_remote);
+                        ui.label(
+                            RichText::new(tr!(
+                                "La clé d'hôte est vérifiée via ~/.ssh/known_hosts (TOFU). Le mot de passe SSH est stocké dans le fichier de configuration local (chmod 600)."
+                            ))
+                            .size(10.0)
+                            .color(pal().faint),
+                        );
+
+                        let can_add = self.settings_remote.validate().is_ok();
+                        ui.add_space(6.0);
                         if ui
                             .add_enabled(
-                                can_apply,
-                                primary_button(tr!("Appliquer et se connecter")),
+                                can_add,
+                                primary_button(tr!("Ajouter et connecter")),
                             )
                             .clicked()
                         {
-                            self.send(Command::ApplyConnection(connection));
+                            add_env = true;
+                        }
+                        if !can_add
+                            && !self.settings_remote.host.trim().is_empty()
+                            && let Err(err) = self.settings_remote.validate()
+                        {
+                            ui.label(RichText::new(err.to_string()).size(10.0).color(pal().red));
                         }
 
                         ui.add_space(12.0);
@@ -2247,12 +2521,35 @@ impl ManagerApp {
         if language != snap.language {
             self.apply_language(language);
         }
+        if let Some(env) = connect_env {
+            self.send(Command::ConnectEnvironment(env));
+        }
+        if let Some(env) = disconnect_env {
+            self.send(Command::DisconnectEnvironment(env));
+        }
+        if let Some(env) = remove_env {
+            self.confirm_remove_env = Some(env);
+        }
+        if add_env {
+            let config = EnvironmentConfig::from_remote(
+                self.settings_remote.clone(),
+                Some(self.settings_name.clone()),
+            );
+            self.settings_name.clear();
+            self.send(Command::AddEnvironment(config));
+        }
         self.settings_open = open && !close;
     }
 
     fn picker(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let mut open = self.picker_open;
-        let mut add: Option<String> = None;
+        let mut add: Option<(String, String)> = None;
+        let mut switch_env: Option<String> = None;
+        let env_id = self.picker_env.clone();
+        let env_snap = snap.env(&env_id);
+        let env_label = env_snap
+            .map(|env| env.label.clone())
+            .unwrap_or_else(|| env_id.clone());
         egui::Window::new(tr!("Suivre une session"))
             .open(&mut open)
             .collapsible(false)
@@ -2268,22 +2565,54 @@ impl ManagerApp {
             )
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
+                    ui.label(tr!("Environnement"));
+                    egui::ComboBox::from_id_salt("picker_env_choice")
+                        .selected_text(env_label)
+                        .width(220.0)
+                        .show_ui(ui, |ui| {
+                            for env in &snap.environments {
+                                let label = format!(
+                                    "{}  ({})",
+                                    env.label,
+                                    if env.is_local { tr!("local") } else { tr!("SSH") }
+                                );
+                                if ui
+                                    .selectable_label(env.id == self.picker_env, label)
+                                    .clicked()
+                                    && env.id != self.picker_env
+                                {
+                                    switch_env = Some(env.id.clone());
+                                }
+                            }
+                        });
                     ui.add(
                         TextEdit::singleline(&mut self.picker_search)
                             .hint_text(tr!("Rechercher un titre, un dossier, un ID…"))
-                            .desired_width(330.0),
+                            .desired_width(260.0),
                     );
                     if ui.button(tr!("Rafraîchir")).clicked() {
-                        self.send(Command::RefreshCatalog);
+                        self.send(Command::RefreshCatalog(env_id.clone()));
                     }
                     ui.checkbox(&mut self.picker_show_all, tr!("Inclure les sous-agents"));
-                    if snap.catalog_loading {
+                    if env_snap.is_some_and(|env| env.catalog_loading) {
                         ui.spinner();
                     }
                 });
-                if let Some(err) = &snap.catalog_error {
+                if let Some(err) = env_snap.and_then(|env| env.catalog_error.clone()) {
                     ui.add_space(4.0);
                     ui.label(RichText::new(err).size(11.5).color(pal().red));
+                }
+                if let Some(env) = env_snap
+                    && !env.connected
+                {
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new(tr!(
+                            "Cet environnement n'est pas connecté. Reconnecte-le pour lister ses sessions."
+                        ))
+                        .size(11.0)
+                        .color(pal().amber),
+                    );
                 }
                 ui.add_space(6.0);
                 ui.separator();
@@ -2296,7 +2625,10 @@ impl ManagerApp {
                     .auto_shrink([false, false])
                     .max_height(480.0)
                     .show(ui, |ui| {
-                        for session in &snap.catalog {
+                        let catalog = env_snap
+                            .map(|env| env.catalog.as_slice())
+                            .unwrap_or(&[]);
+                        for session in catalog {
                             if !self.picker_show_all && session.parent_id.is_some() {
                                 continue;
                             }
@@ -2314,7 +2646,7 @@ impl ManagerApp {
                             let tracked = snap
                                 .tracked
                                 .iter()
-                                .any(|t| t.id == session.id && t.host == snap.current_host);
+                                .any(|t| t.id == session.id && t.host == env_id);
                             Frame::new()
                                 .fill(pal().card)
                                 .corner_radius(CornerRadius::same(9))
@@ -2323,7 +2655,7 @@ impl ManagerApp {
                                 .show(ui, |ui| {
                                     ui.set_width(ui.available_width());
                                     ui.horizontal(|ui| {
-                                        let (color, label) = catalog_status(session, snap);
+                                        let (color, label) = catalog_status(session, env_snap);
                                         status_dot(ui, color, false);
                                         ui.vertical(|ui| {
                                             ui.add(
@@ -2364,7 +2696,7 @@ impl ManagerApp {
                                                     )
                                                     .clicked()
                                                 {
-                                                    add = Some(session.id.clone());
+                                                    add = Some((env_id.clone(), session.id.clone()));
                                                 }
                                                 ui.label(
                                                     RichText::new(label).size(10.0).color(color),
@@ -2388,8 +2720,12 @@ impl ManagerApp {
                     });
             });
 
-        if let Some(id) = add {
-            self.send(Command::AddTrack(id));
+        if let Some(env) = switch_env {
+            self.picker_env = env.clone();
+            self.send(Command::RefreshCatalog(env));
+        }
+        if let Some((env, id)) = add {
+            self.send(Command::AddTrack { env, id });
             open = false;
         }
         self.picker_open = open;
@@ -2458,7 +2794,7 @@ impl ManagerApp {
         match decide {
             Some(true) => {
                 self.send(Command::RemoveTrack(id.to_string()));
-                if let View::Detail(open_id) = &self.view
+                if let View::Detail { id: open_id, .. } = &self.view
                     && open_id == id
                 {
                     self.view = View::Dashboard;
@@ -2473,11 +2809,185 @@ impl ManagerApp {
             }
         }
     }
+
+    fn confirm_remove_env_dialog(&mut self, ctx: &egui::Context, snap: &Snapshot, env_id: &str) {
+        let label = snap
+            .env(env_id)
+            .map(|env| env.label.clone())
+            .unwrap_or_else(|| env_id.to_string());
+        let sessions = snap.env(env_id).map(|env| env.tracked.len()).unwrap_or(0);
+
+        let mut open = true;
+        let mut decide = None;
+        egui::Window::new(tr!("Quitter cet environnement ?"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(pal().panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16))
+                    .stroke(Stroke::new(1.0, pal().border)),
+            )
+            .show(ctx, |ui| {
+                ui.set_max_width(420.0);
+                ui.label(RichText::new(label).size(14.0).strong().color(pal().text));
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(tr!(
+                        "La connexion sera fermée et les {} session(s) suivie(s) sur cet environnement disparaîtront du tableau de bord. Les sessions continuent d'exister côté OpenCode.",
+                        sessions
+                    ))
+                    .size(12.0)
+                    .color(pal().muted),
+                );
+                ui.add_space(14.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(
+                            Button::new(
+                                RichText::new(tr!("Quitter"))
+                                    .size(13.0)
+                                    .strong()
+                                    .color(pal().on_destructive),
+                            )
+                            .fill(pal().red)
+                            .corner_radius(8)
+                            .min_size(vec2(0.0, 30.0)),
+                        )
+                        .clicked()
+                    {
+                        decide = Some(true);
+                    }
+                    if ui.button(tr!("Annuler")).clicked() {
+                        decide = Some(false);
+                    }
+                });
+            });
+
+        match decide {
+            Some(true) => {
+                self.send(Command::RemoveEnvironment(env_id.to_string()));
+                if let View::Detail { env, .. } = &self.view
+                    && env == env_id
+                {
+                    self.view = View::Dashboard;
+                    self.send(Command::CloseDetail);
+                }
+                self.confirm_remove_env = None;
+            }
+            Some(false) => self.confirm_remove_env = None,
+            None => {
+                if !open {
+                    self.confirm_remove_env = None;
+                }
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Composants et helpers
 // ---------------------------------------------------------------------------
+
+fn remote_form(ui: &mut Ui, remote: &mut RemoteConfig) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.label(tr!("Hôte"));
+        ui.add(
+            TextEdit::singleline(&mut remote.host)
+                .hint_text(tr!("hôte ou IP"))
+                .desired_width(240.0),
+        );
+        ui.label(tr!("Port"));
+        ui.add(egui::DragValue::new(&mut remote.port).range(1..=65535));
+    });
+    ui.horizontal(|ui| {
+        ui.label(tr!("Utilisateur"));
+        ui.add(TextEdit::singleline(&mut remote.user).desired_width(240.0));
+    });
+
+    ui.add_space(6.0);
+    ui.label(
+        RichText::new(tr!("Authentification"))
+            .size(10.0)
+            .color(pal().faint),
+    );
+    let is_key = matches!(remote.auth, RemoteAuth::Key { .. });
+    let mut key_auth = is_key;
+    ui.radio_value(&mut key_auth, true, tr!("Clé privée"));
+    ui.radio_value(&mut key_auth, false, tr!("Mot de passe"));
+    if key_auth != is_key {
+        remote.auth = if key_auth {
+            RemoteAuth::Key {
+                path: "~/.ssh/id_ed25519".to_string(),
+                passphrase: None,
+            }
+        } else {
+            RemoteAuth::Password {
+                password: String::new(),
+            }
+        };
+    }
+
+    match &mut remote.auth {
+        RemoteAuth::Key { path, passphrase } => {
+            ui.horizontal(|ui| {
+                ui.label(tr!("Clé privée"));
+                ui.add(
+                    TextEdit::singleline(path)
+                        .hint_text("~/.ssh/id_ed25519")
+                        .desired_width(330.0),
+                );
+            });
+            let mut pass = passphrase.clone().unwrap_or_default();
+            ui.horizontal(|ui| {
+                ui.label(tr!("Phrase de passe"));
+                if ui
+                    .add(
+                        TextEdit::singleline(&mut pass)
+                            .password(true)
+                            .desired_width(300.0),
+                    )
+                    .changed()
+                {
+                    *passphrase = if pass.is_empty() { None } else { Some(pass) };
+                }
+            });
+        }
+        RemoteAuth::Password { password } => {
+            ui.horizontal(|ui| {
+                ui.label(tr!("Mot de passe"));
+                ui.add(
+                    TextEdit::singleline(password)
+                        .password(true)
+                        .desired_width(330.0),
+                );
+            });
+        }
+    }
+
+    let mut service_file = remote.service_file.clone().unwrap_or_default();
+    ui.horizontal(|ui| {
+        ui.label(tr!("Fichier service distant"));
+        if ui
+            .add(
+                TextEdit::singleline(&mut service_file)
+                    .hint_text("auto")
+                    .desired_width(330.0),
+            )
+            .changed()
+        {
+            remote.service_file = if service_file.trim().is_empty() {
+                None
+            } else {
+                Some(service_file)
+            };
+        }
+    });
+}
 
 fn configure_style(ctx: &egui::Context) {
     let theme = cli_theme();
@@ -2563,10 +3073,17 @@ fn primary_button(text: &str) -> Button<'static> {
 }
 
 fn connection_pill(ui: &mut Ui, snap: &Snapshot) {
-    let (color, label) = if snap.connected {
-        (pal().green, tr!("Connecté"))
+    let connected = snap.environments.iter().filter(|env| env.connected).count();
+    let total = snap.environments.len();
+    let connecting = snap.environments.iter().any(|env| env.connecting);
+    let (color, label) = if connecting {
+        (pal().amber, tr!("Connexion…").to_string())
+    } else if connected == 0 {
+        (pal().red, tr!("Hors ligne").to_string())
+    } else if connected < total {
+        (pal().amber, tr!("{} / {} connectés", connected, total))
     } else {
-        (pal().red, tr!("Hors ligne"))
+        (pal().green, tr!("Connecté").to_string())
     };
     let response = Frame::new()
         .fill(color.gamma_multiply(0.10))
@@ -2574,33 +3091,37 @@ fn connection_pill(ui: &mut Ui, snap: &Snapshot) {
         .inner_margin(Margin::symmetric(8, 3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                status_dot(ui, color, snap.connected);
+                status_dot(ui, color, connecting || connected > 0);
                 ui.label(RichText::new(label).size(10.5).strong().color(color));
-                if snap.live {
+                let live = snap.environments.iter().filter(|env| env.live).count();
+                if live > 0 {
                     ui.label(
-                        RichText::new(tr!("•  temps réel"))
+                        RichText::new(tr!("•  temps réel ({})", live))
                             .size(9.5)
                             .color(pal().faint),
                     );
                 }
             });
         });
-    let endpoint = if let Some(label) = &snap.remote_label {
-        format!("SSH {label}")
-    } else if snap.service_url.is_empty() {
-        tr!("URL inconnue").to_string()
-    } else {
-        snap.service_url.clone()
-    };
-    response.response.on_hover_text(tr!(
-        "{}\nFlux temps réel : {}",
-        endpoint,
-        if snap.live {
-            tr!("connecté")
-        } else {
-            tr!("déconnecté")
-        }
-    ));
+    let detail = snap
+        .environments
+        .iter()
+        .map(|env| {
+            format!(
+                "{} — {}",
+                env.label,
+                if env.connecting {
+                    tr!("connexion…").to_string()
+                } else if env.connected {
+                    tr!("connecté").to_string()
+                } else {
+                    tr!("hors ligne").to_string()
+                }
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    response.response.on_hover_text(detail);
 }
 
 fn pill(ui: &mut Ui, text: &str, color: Color32) {
@@ -2695,15 +3216,13 @@ fn detail_status(d: &Detail, effective_waiting: usize) -> (Color32, &'static str
     }
 }
 
-fn models_pending(snap: &Snapshot) -> bool {
-    snap.models_loading || (snap.models.is_empty() && snap.models_error.is_none())
-}
-
-fn selected_model_label(snap: &Snapshot, model: &Option<ModelRef>) -> String {
+fn selected_model_label(snap: &Snapshot, env_id: &str, model: &Option<ModelRef>) -> String {
     match model {
         None => tr!("Défaut OpenCode").to_string(),
         Some(reference) => snap
-            .models
+            .env(env_id)
+            .map(|env| env.models.as_slice())
+            .unwrap_or(&[])
             .iter()
             .find(|model| model.id == reference.id && model.provider_id == reference.provider_id)
             .map(|model| model.name.clone())
@@ -2711,21 +3230,22 @@ fn selected_model_label(snap: &Snapshot, model: &Option<ModelRef>) -> String {
     }
 }
 
-fn current_model_ref(snap: &Snapshot, session_id: &str) -> Option<ModelRef> {
+fn current_model_ref(snap: &Snapshot, env_id: &str, session_id: &str) -> Option<ModelRef> {
     if let Some(detail) = &snap.detail
         && detail.id == session_id
+        && detail.host == env_id
     {
         return detail.info.as_ref().map(SessionInfo::model_ref);
     }
     snap.tracked
         .iter()
-        .find(|tracked| tracked.id == session_id)
+        .find(|tracked| tracked.id == session_id && tracked.host == env_id)
         .and_then(|tracked| tracked.info.as_ref())
         .map(SessionInfo::model_ref)
 }
 
-fn catalog_status(session: &SessionInfo, snap: &Snapshot) -> (Color32, &'static str) {
-    if snap.active.contains(&session.id) {
+fn catalog_status(session: &SessionInfo, env: Option<&EnvSnapshot>) -> (Color32, &'static str) {
+    if env.is_some_and(|env| env.active.contains(&session.id)) {
         (pal().green, tr!("en cours"))
     } else if session.outcome.as_deref() == Some("failed") {
         (pal().red, tr!("échec"))
@@ -2814,6 +3334,7 @@ fn error_banner(ui: &mut Ui, message: &str, retry: bool) -> bool {
 fn permission_card(
     ui: &mut Ui,
     permission: &PermissionReq,
+    env_id: &str,
     session_id: &str,
     tx: &UnboundedSender<Command>,
 ) {
@@ -2873,6 +3394,7 @@ fn permission_card(
                         .clicked()
                     {
                         let _ = tx.send(Command::ReplyPermission {
+                            env: env_id.to_string(),
                             session_id: session_id.to_string(),
                             request_id: permission.id.clone(),
                             decision: decision.to_string(),

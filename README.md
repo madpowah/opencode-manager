@@ -37,8 +37,9 @@ interrompre la session.
   OpenCode. Application immédiate.
 - **Interaction** : envoi de prompt, interruption de l'exécution, réponse aux
   demandes de permission (`une fois`, `toujours`, `refuser`).
-- **Création de session** : choix du répertoire via un navigateur de dossiers
-  intégré (API OpenCode), choix du modèle avec le défaut OpenCode en premier.
+- **Création de session** : choix de l'**environnement**, du répertoire via un
+  navigateur de dossiers intégré (API OpenCode) et du modèle avec le défaut
+  OpenCode en premier.
 - **Changement de modèle** : clic sur le nom du modèle dans l'en-tête ou le
   panneau latéral d'une session.
 - **Sélecteur de sessions** : recherche par titre, dossier, agent ou ID,
@@ -47,12 +48,12 @@ interrompre la session.
   lancements.
 - **Reconnexion automatique** : si le service OpenCode redémarre, l'application
   retrouve le nouveau port et se reconnecte.
+- **Environnements multiples** : le local et plusieurs hôtes SSH sont affichés
+  côte à côte, dans des sections délimitées et toujours local en premier. Chaque
+  section a ses propres sessions, stats et boutons **Nouvelle** / **Suivre**.
 - **Connexion distante SSH** : gère un service OpenCode distant via un tunnel
-  SSH, avec authentification par **clé privée** ou **mot de passe**.
-- **Sessions par hôte** : les sessions locales et distantes sont séparées ;
-  seules celles de l'hôte actif sont affichées.
-- **Reprise par hôte** : en revenant sur un hôte connu, la dernière session
-  ouverte sur cet hôte est restaurée automatiquement.
+  SSH, avec authentification par **clé privée** ou **mot de passe**. Un
+  environnement peut être déconnecté ou quitté (retiré du tableau de bord).
 - **Français / English** : interface bilingue avec un bouton **Paramètres**
   (d'autres options y seront ajoutées).
 - **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
@@ -142,14 +143,18 @@ l'application.
 Le bouton **Paramètres** de la barre supérieure ouvre une fenêtre qui permet :
 
 - de choisir **Français** ou **English** (appliqué immédiatement et mémorisé) ;
-- de configurer la **connexion OpenCode** :
-  - **Local** : lit `~/.local/state/opencode/service.json` ;
-  - **Distant (SSH)** : hôte, port, utilisateur, authentification par clé
-    privée (chemin local + phrase de passe) ou mot de passe, chemin
-    optionnel du `service.json` distant.
-- Clique sur **Appliquer et se connecter** pour ouvrir le tunnel SSH. Le
-  service OpenCode distant doit tourner et le serveur SSH doit autoriser le
-  transfert TCP (`AllowTcpForwarding`, activé par défaut).
+- de gérer les **environnements OpenCode** :
+  - **Local** : toujours présent, lit `~/.local/state/opencode/service.json` ;
+  - **Distant (SSH)** : ajoute un environnement avec hôte, port, utilisateur,
+    authentification par clé privée (chemin local + phrase de passe) ou mot de
+    passe, chemin optionnel du `service.json` distant.
+- Chaque environnement distant peut être **déconnecté** (les sessions suivies
+  restent en mémoire et réapparaissent à la reconnexion) ou **retiré**
+  (quitter l'environnement : sa connexion est fermée et ses sessions suivies
+  disparaissent du tableau de bord).
+- Clique sur **Ajouter et connecter** pour ouvrir le tunnel SSH. Le service
+  OpenCode distant doit tourner et le serveur SSH doit autoriser le transfert
+  TCP (`AllowTcpForwarding`, activé par défaut).
 
 L'application lit automatiquement le `service.json` distant (par commande SSH,
 avec repli SFTP si l'exécution de commandes est restreinte) pour récupérer le
@@ -177,10 +182,11 @@ fichier de configuration local, protégé en `chmod 600`.
 - **`Permission denied`** : clé, phrase de passe, mot de passe ou utilisateur
   incorrect.
 
-Chaque session suivie est rattachée à l'hôte sur lequel elle a été ajoutée
-(local ou SSH). Le tableau de bord n'affiche que les sessions de l'hôte actif.
-En revenant sur un hôte connu, la dernière session ouverte sur cet hôte est
-restaurée automatiquement.
+Chaque session suivie est rattachée à l'environnement sur lequel elle a été
+ajoutée (local ou SSH). Le tableau de bord affiche une section par
+environnement, dans l'ordre : local, puis les hôtes SSH dans leur ordre
+d'ajout. La création d'une session et le sélecteur **Suivre** demandent
+l'environnement cible ; le bouton **Nouvelle** d'une section le préremplit.
 
 Cette fenêtre accueillera les prochaines options de l'application.
 
@@ -303,9 +309,11 @@ Variables utiles :
 | `OPENCODE_MANAGER_GL` | `software` ou `native` : force le rendu OpenGL. |
 | `OPENCODE_MANAGER_BACKEND` | `x11` ou `wayland` : force le backend graphique. |
 
-La configuration de connexion distante (`host`, `port`, `user`, méthode
-d'authentification), l'hôte de chaque session suivie et la dernière session
-ouverte par hôte sont enregistrés dans le même fichier.
+La liste des environnements (`local` + SSH avec `host`, `port`, `user`,
+méthode d'authentification), l'environnement de chaque session suivie et la
+dernière session ouverte par environnement sont enregistrés dans le même
+fichier. Les anciennes configurations à connexion unique sont migrées
+automatiquement.
 
 ## Structure du code
 

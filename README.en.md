@@ -43,12 +43,12 @@ a session at any time without interrupting it.
 - **Persistent tracking**: the tracked-session list survives restarts.
 - **Automatic reconnection**: if the OpenCode service restarts, the app finds
   the new port and reconnects.
+- **Multiple environments**: local and several SSH hosts are shown side by
+  side in delimited sections, always local first. Each section has its own
+  sessions, stats and **New** / **Follow** buttons.
 - **Remote SSH connection**: manage a remote OpenCode service through an SSH
-  tunnel, with **private key** or **password** authentication.
-- **Per-host sessions**: local and remote sessions are separated; only the
-  active host's sessions are shown.
-- **Per-host resume**: when returning to a known host, the last session opened
-  on that host is restored automatically.
+  tunnel, with **private key** or **password** authentication. An environment
+  can be disconnected or left (removed from the dashboard).
 - **French / English UI**: language switch in the **Settings** dialog, with
   more options to come.
 - **Diagnostic mode**: `--probe` prints connection and API status without
@@ -136,11 +136,15 @@ The last used directory is remembered in the application config.
 The **Settings** button in the top bar opens a dialog where you can:
 
 - switch between **French** and **English** (applied immediately and persisted);
-- configure the **OpenCode connection**:
-  - **Local**: reads `~/.local/state/opencode/service.json`;
-  - **Remote (SSH)**: host, port, user, authentication with a private key
-    (local path + passphrase) or password, optional remote `service.json` path.
-- Click **Apply and connect** to open the SSH tunnel. The remote OpenCode
+- manage **OpenCode environments**:
+  - **Local**: always present, reads `~/.local/state/opencode/service.json`;
+  - **Remote (SSH)**: add an environment with host, port, user,
+    authentication with a private key (local path + passphrase) or password,
+    optional remote `service.json` path.
+- Each remote environment can be **disconnected** (tracked sessions remain and
+  come back on reconnect) or **removed** (leave the environment: its
+  connection closes and its tracked sessions disappear from the dashboard).
+- Click **Add and connect** to open the SSH tunnel. The remote OpenCode
   service must be running and the SSH server must allow TCP forwarding
   (`AllowTcpForwarding`, enabled by default).
 
@@ -167,9 +171,10 @@ with `chmod 600`.
 - **`Connection refused`**: wrong host/port or no SSH server.
 - **`Permission denied`**: wrong key, passphrase, password or user.
 
-Each tracked session belongs to the host where it was added (local or SSH).
-The dashboard only shows sessions from the active host. When returning to a
-known host, the last session opened on that host is restored automatically.
+Each tracked session belongs to the environment where it was added (local or
+SSH). The dashboard shows one section per environment: local first, then SSH
+hosts in the order they were added. Session creation and the **Follow** picker
+ask for the target environment; the **New** button of a section pre-fills it.
 
 This dialog will host future options.
 
@@ -285,8 +290,9 @@ Useful environment variables:
 | `OPENCODE_MANAGER_GL` | `software` or `native`: force the OpenGL renderer. |
 | `OPENCODE_MANAGER_BACKEND` | `x11` or `wayland`: force the graphics backend. |
 
-The remote connection settings (`host`, `port`, `user`, authentication method),
-each tracked session's host and the last opened session per host are saved in
+The environment list (`local` + SSH with `host`, `port`, `user`,
+authentication method), each tracked session's environment and the last opened
+session per environment are saved in
 the same file.
 
 ## Code structure

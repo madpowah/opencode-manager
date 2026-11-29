@@ -1,62 +1,131 @@
-//! Moteur asynchrone : découverte du service OpenCode, polling de l'état,
-//! écoute du flux SSE et application des commandes envoyées par l'interface.
+//! Moteur asynchrone : gestion de plusieurs environnements OpenCode (local et
+//! distants), polling de l'état, écoute des flux SSE et application des
+//! commandes envoyées par l'interface.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
 use futures_util::future::join_all;
 use serde_json::Value;
-use tokio::sync::Notify;
 use tokio::sync::mpsc::{self, UnboundedSender};
 use tokio::task::JoinHandle;
 
 use crate::api::{Api, ApiError};
 use crate::config;
 use crate::model::{ModelMeta, ModelRef, PermissionReq, Tokens, context_from_messages, now_ms};
+use crate::remote::EnvironmentConfig;
 use crate::state::{Detail, DetailFetch, Shared, TrackedFetch};
 
 pub enum Command {
-    Retry,
+    Retry(String),
     RefreshAll,
-    RefreshCatalog,
-    AddTrack(String),
+    RefreshCatalog(String),
+    AddTrack {
+        env: String,
+        id: String,
+    },
     RemoveTrack(String),
-    Open(String),
+    Open {
+        env: String,
+        id: String,
+    },
     CloseDetail,
     Send {
+        env: String,
         id: String,
         text: String,
     },
-    Interrupt(String),
+    Interrupt {
+        env: String,
+        id: String,
+    },
     ReplyPermission {
+        env: String,
         session_id: String,
         request_id: String,
         decision: String,
     },
-    RefreshModels,
-    ListDir(String),
+    RefreshModels(String),
+    ListDir {
+        env: String,
+        path: String,
+    },
     CreateSession {
+        env: String,
         directory: String,
         model: Option<ModelRef>,
     },
     SetModel {
+        env: String,
         session_id: String,
         model: ModelRef,
     },
-    ApplyConnection(crate::remote::ConnectionConfig),
+    AddEnvironment(EnvironmentConfig),
+    RemoveEnvironment(String),
+    ConnectEnvironment(String),
+    DisconnectEnvironment(String),
     SaveConfig,
+}
+
+/// Ressources de connexion d'un environnement.
+struct EnvRuntime {
+    api: Option<Api>,
+    tunnel: Option<JoinHandle<()>>,
+    sse: Option<JoinHandle<()>>,
+    last_connect_attempt: Instant,
+    catalog_last: Instant,
+    tick_count: u64,
+    attempt: u64,
+    generation: u64,
+    connecting: bool,
+}
+
+struct ConnectOutcome {
+    env_id: String,
+    generation: u64,
+    api: Option<Api>,
+    tunnel: Option<JoinHandle<()>>,
+    label: Option<String>,
+    error: Option<String>,
+}
+
+impl EnvRuntime {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            api: None,
+            tunnel: None,
+            sse: None,
+            last_connect_attempt: now - Duration::from_secs(30),
+            catalog_last: now - Duration::from_secs(60),
+            tick_count: 0,
+            attempt: 0,
+            generation: 0,
+            connecting: false,
+        }
+    }
+
+    fn abort_tasks(&mut self) {
+        if let Some(task) = self.tunnel.take() {
+            task.abort();
+        }
+        if let Some(task) = self.sse.take() {
+            task.abort();
+        }
+        self.api = None;
+    }
 }
 
 pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
     let (tx, mut rx) = mpsc::unbounded_channel::<Command>();
-    let sse_shared = shared.clone();
 
     std::thread::Builder::new()
         .name("opencode-engine".into())
         .spawn(move || {
             let rt = match tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(2)
+                .worker_threads(4)
                 .enable_all()
                 .build()
             {
@@ -69,35 +138,43 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
 
             rt.block_on(async move {
                 let cfg = config::load();
+                let environments = cfg.normalized_environments();
                 {
                     let mut sh = shared.lock().unwrap();
                     sh.last_directory = cfg.last_directory;
                     sh.language = cfg.language.unwrap_or_default();
-                    sh.connection = cfg.connection.unwrap_or_default();
-                    sh.last_remote = cfg.last_remote;
                     sh.last_sessions = cfg.last_sessions;
                     sh.theme_override = cfg.theme_override;
-                    let current_host = sh.current_host_key();
+                    for env in &environments {
+                        sh.add_environment(env.clone());
+                    }
                     for id in cfg.tracked {
                         let host = cfg
                             .tracked_hosts
                             .get(&id)
                             .cloned()
-                            .unwrap_or_else(|| current_host.clone());
-                        sh.add_tracked(id, host);
+                            .unwrap_or_else(|| "local".to_string());
+                        if sh.environments.iter().any(|env| env.config.id == host) {
+                            sh.add_tracked(id, host);
+                        }
                     }
                     crate::i18n::set_language(sh.language);
                 }
 
-                let sse_kick = Arc::new(Notify::new());
-                tokio::spawn(sse_supervisor(sse_shared, sse_kick.clone()));
+                let mut runtimes: HashMap<String, EnvRuntime> = HashMap::new();
+                for env in &environments {
+                    runtimes.insert(env.id.clone(), EnvRuntime::new());
+                }
 
-                let mut api: Option<Api> = None;
-                let mut remote_tunnel: Option<JoinHandle<()>> = None;
-                let mut tick_count: u64 = 0;
-                let mut detail_last = Instant::now() - Duration::from_secs(10);
-                let mut catalog_last = Instant::now() - Duration::from_secs(60);
-                let mut last_connect_attempt = Instant::now() - Duration::from_secs(30);
+                // Les connexions (local et SSH) sont lancées en parallèle pour
+                // que l'interface reste réactive même si un hôte distant met
+                // longtemps à répondre.
+                let (connect_tx, mut connect_rx) = mpsc::unbounded_channel::<ConnectOutcome>();
+                for env in &environments {
+                    if let Some(runtime) = runtimes.get_mut(&env.id) {
+                        start_connect(&shared, runtime, env, &connect_tx);
+                    }
+                }
 
                 let mut slow = tokio::time::interval(Duration::from_millis(2000));
                 slow.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -109,48 +186,52 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                         cmd = rx.recv() => {
                             let Some(cmd) = cmd else { break };
                             match cmd {
-                                Command::Retry => {
-                                    last_connect_attempt = Instant::now();
-                                    api = connect(&shared, &mut catalog_last, &mut remote_tunnel, &sse_kick).await;
-                                    if let Some(api_ref) = &api {
-                                        load_models(api_ref, &shared).await;
-                                        let _ = refresh_tracked(api_ref, &shared, true).await;
-                                        refresh_catalog(api_ref, &shared).await;
+                                Command::Retry(env_id) => {
+                                    if let Some(config) = environment_config(&shared, &env_id)
+                                        && let Some(runtime) = runtimes.get_mut(&env_id)
+                                    {
+                                        start_connect(&shared, runtime, &config, &connect_tx);
                                     }
                                 }
                                 Command::RefreshAll => {
-                                    let mut failure = None;
-                                    if let Some(api_ref) = &api
-                                        && let Err(err) =
-                                            refresh_tracked(api_ref, &shared, true).await
-                                    {
-                                        failure = Some(err.to_string());
-                                    }
-                                    if let Some(err) = failure {
-                                        reset_connection(
-                                            &shared,
-                                            &mut remote_tunnel,
-                                            &sse_kick,
-                                            crate::tr!("Connexion au service OpenCode perdue : {}", err),
-                                        );
-                                        api = None;
+                                    let envs = environment_configs(&shared);
+                                    for config in envs {
+                                        let Some(runtime) = runtimes.get_mut(&config.id) else {
+                                            continue;
+                                        };
+                                        let Some(api) = runtime.api.clone() else {
+                                            continue;
+                                        };
+                                        if let Err(err) =
+                                            refresh_tracked(&api, &shared, &config.id, true).await
+                                        {
+                                            reset_env(
+                                                &shared,
+                                                runtime,
+                                                &config.id,
+                                                crate::tr!(
+                                                    "Connexion au service OpenCode perdue : {}",
+                                                    err
+                                                )
+                                                .to_string(),
+                                            );
+                                        }
                                     }
                                 }
-                                Command::RefreshCatalog => {
-                                    if let Some(api_ref) = &api {
-                                        refresh_catalog(api_ref, &shared).await;
+                                Command::RefreshCatalog(env_id) => {
+                                    if let Some(api) = api_for(&runtimes, &env_id) {
+                                        refresh_catalog(&api, &shared, &env_id).await;
                                     }
                                 }
-                                Command::AddTrack(id) => {
+                                Command::AddTrack { env, id } => {
                                     let added = {
                                         let mut sh = shared.lock().unwrap();
-                                        let host = sh.current_host_key();
-                                        sh.add_tracked(id, host)
+                                        sh.add_tracked(id.clone(), env.clone())
                                     };
                                     if added {
                                         persist(&shared);
-                                        if let Some(api_ref) = &api {
-                                            let _ = refresh_tracked(api_ref, &shared, true).await;
+                                        if let Some(api) = api_for(&runtimes, &env) {
+                                            let _ = refresh_tracked(&api, &shared, &env, true).await;
                                         }
                                     }
                                 }
@@ -161,94 +242,122 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                     }
                                     persist(&shared);
                                 }
-                                Command::Open(id) => {
+                                Command::Open { env, id } => {
                                     {
                                         let mut sh = shared.lock().unwrap();
-                                        sh.detail = Some(Arc::new(Detail::new(id.clone())));
-                                        if let Some(t) = sh.tracked.iter_mut().find(|t| t.id == id) {
+                                        sh.detail = Some(Arc::new(Detail::new(env.clone(), id.clone())));
+                                        if let Some(t) = sh
+                                            .tracked
+                                            .iter_mut()
+                                            .find(|t| t.id == id && t.host == env)
+                                        {
                                             t.unseen = false;
                                         }
-                                        let host = sh
-                                            .tracked
-                                            .iter()
-                                            .find(|t| t.id == id)
-                                            .map(|t| t.host.clone())
-                                            .unwrap_or_else(|| sh.current_host_key());
-                                        sh.last_sessions.insert(host, id.clone());
+                                        sh.last_sessions.insert(env.clone(), id.clone());
                                     }
                                     persist(&shared);
-                                    if let Some(api_ref) = &api {
-                                        if let Err(err) = load_detail(api_ref, &shared, &id).await {
-                                            set_detail_error(&shared, &id, err.to_string());
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        if let Err(err) = load_detail(&api, &shared, &env, &id).await {
+                                            set_detail_error(&shared, &env, &id, err.to_string());
                                         }
                                     } else {
-                                        set_detail_error(&shared, &id, crate::tr!("Service OpenCode non connecté.").into());
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
                                     }
-                                    detail_last = Instant::now();
                                 }
                                 Command::CloseDetail => {
                                     shared.lock().unwrap().detail = None;
                                 }
-                                Command::Send { id, text } => {
-                                    if let Some(api_ref) = &api {
-                                        match api_ref.send_prompt(&id, &text).await {
+                                Command::Send { env, id, text } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api.send_prompt(&id, &text).await {
                                             Ok(_) => {
                                                 let mut sh = shared.lock().unwrap();
-                                                sh.set_running(&id, true, now_ms(), None);
+                                                sh.set_running(&env, &id, true, now_ms(), None);
                                                 if let Some(d) = sh.detail.as_mut()
-                                                    && d.id == id {
-                                                        let d = Arc::make_mut(d);
-                                                        d.error = None;
-                                                        d.needs_reload = true;
-                                                    }
+                                                    && d.id == id
+                                                    && d.host == env
+                                                {
+                                                    let d = Arc::make_mut(d);
+                                                    d.error = None;
+                                                    d.needs_reload = true;
+                                                }
                                             }
-                                            Err(err) => set_detail_error(&shared, &id, err.to_string()),
+                                            Err(err) => {
+                                                set_detail_error(&shared, &env, &id, err.to_string())
+                                            }
                                         }
                                     } else {
-                                        set_detail_error(&shared, &id, crate::tr!("Service OpenCode non connecté.").into());
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
                                     }
-                                    detail_last = Instant::now() - Duration::from_secs(10);
                                 }
-                                Command::Interrupt(id) => {
-                                    if let Some(api_ref) = &api
-                                        && let Err(err) = api_ref.interrupt(&id).await {
-                                            set_detail_error(&shared, &id, err.to_string());
-                                        }
+                                Command::Interrupt { env, id } => {
+                                    if let Some(api) = api_for(&runtimes, &env)
+                                        && let Err(err) = api.interrupt(&id).await
+                                    {
+                                        set_detail_error(&shared, &env, &id, err.to_string());
+                                    }
                                 }
-                                Command::ReplyPermission { session_id, request_id, decision } => {
-                                    if let Some(api_ref) = &api {
-                                        match api_ref
+                                Command::ReplyPermission {
+                                    env,
+                                    session_id,
+                                    request_id,
+                                    decision,
+                                } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api
                                             .reply_permission(&session_id, &request_id, &decision)
                                             .await
                                         {
                                             Ok(_) => {
                                                 let mut sh = shared.lock().unwrap();
-                                                if let Some(list) = sh.pending_permissions.get_mut(&session_id) {
+                                                if let Some(list) =
+                                                    sh.pending_permissions.get_mut(&session_id)
+                                                {
                                                     list.retain(|p| p.id != request_id);
                                                 }
                                                 if let Some(d) = sh.detail.as_mut()
-                                                    && d.id == session_id {
-                                                        let d = Arc::make_mut(d);
-                                                        d.permissions.retain(|p| p.id != request_id);
-                                                        d.needs_reload = true;
-                                                    }
+                                                    && d.id == session_id
+                                                    && d.host == env
+                                                {
+                                                    let d = Arc::make_mut(d);
+                                                    d.permissions.retain(|p| p.id != request_id);
+                                                    d.needs_reload = true;
+                                                }
                                             }
                                             Err(err) => {
-                                                set_detail_error(&shared, &session_id, err.to_string())
+                                                set_detail_error(&shared, &env, &session_id, err.to_string())
                                             }
                                         }
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &session_id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
                                     }
                                 }
-                                Command::RefreshModels => {
-                                    if let Some(api_ref) = &api {
-                                        load_models(api_ref, &shared).await;
+                                Command::RefreshModels(env_id) => {
+                                    if let Some(api) = api_for(&runtimes, &env_id) {
+                                        load_models(&api, &shared, &env_id).await;
                                     }
                                 }
-                                Command::ListDir(path) => {
-                                    if let Some(api_ref) = &api {
-                                        list_dir(api_ref, &shared, &path).await;
+                                Command::ListDir { env, path } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        list_dir(&api, &shared, &env, &path).await;
                                     } else {
                                         let mut sh = shared.lock().unwrap();
+                                        sh.dir_env = env.clone();
                                         sh.dir_listing = Some(crate::state::DirListing {
                                             path: path.clone(),
                                             parent: std::path::Path::new(&path)
@@ -257,19 +366,19 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                             entries: Vec::new(),
                                             loading: false,
                                             error: Some(
-                                                crate::tr!("Service OpenCode non connecté.").to_string(),
+                                                crate::tr!("Environnement non connecté.").to_string(),
                                             ),
                                         });
                                     }
                                 }
-                                Command::CreateSession { directory, model } => {
-                                    if let Some(api_ref) = &api {
+                                Command::CreateSession { env, directory, model } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
                                         {
                                             let mut sh = shared.lock().unwrap();
                                             sh.create_pending = true;
                                             sh.create_error = None;
                                         }
-                                        match api_ref
+                                        match api
                                             .create_session(&directory, model.as_ref())
                                             .await
                                         {
@@ -280,16 +389,24 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                                     sh.create_pending = false;
                                                     sh.create_error = None;
                                                     sh.last_directory = Some(directory.clone());
-                                                    let host = sh.current_host_key();
-                                                    sh.add_created(info, host);
-                                                    sh.detail =
-                                                        Some(Arc::new(Detail::new(id.clone())));
+                                                    sh.add_created(info, env.clone());
+                                                    sh.detail = Some(Arc::new(Detail::new(
+                                                        env.clone(),
+                                                        id.clone(),
+                                                    )));
                                                 }
                                                 persist(&shared);
-                                                let _ =
-                                                    refresh_tracked(api_ref, &shared, true).await;
-                                                let _ =
-                                                    load_detail(api_ref, &shared, &id).await;
+                                                let _ = refresh_tracked(&api, &shared, &env, true).await;
+                                                if let Err(err) =
+                                                    load_detail(&api, &shared, &env, &id).await
+                                                {
+                                                    set_detail_error(
+                                                        &shared,
+                                                        &env,
+                                                        &id,
+                                                        err.to_string(),
+                                                    );
+                                                }
                                             }
                                             Err(err) => {
                                                 let mut sh = shared.lock().unwrap();
@@ -300,148 +417,226 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                     } else {
                                         let mut sh = shared.lock().unwrap();
                                         sh.create_pending = false;
-                                        sh.create_error =
-                                            Some(crate::tr!("Service OpenCode non connecté.").to_string());
+                                        sh.create_error = Some(
+                                            crate::tr!("Environnement non connecté.").to_string(),
+                                        );
+                                    }
+                                }
+                                Command::SetModel { env, session_id, model } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api.set_session_model(&session_id, &model).await {
+                                            Ok(_) => {
+                                                shared
+                                                    .lock()
+                                                    .unwrap()
+                                                    .set_model(&env, &session_id, &model);
+                                            }
+                                            Err(err) => set_detail_error(
+                                                &shared,
+                                                &env,
+                                                &session_id,
+                                                err.to_string(),
+                                            ),
+                                        }
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &session_id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
+                                    }
+                                }
+                                Command::AddEnvironment(config) => {
+                                    let env_id = config.id.clone();
+                                    {
+                                        let mut sh = shared.lock().unwrap();
+                                        sh.update_environment(config.clone());
+                                    }
+                                    runtimes.entry(env_id.clone()).or_insert_with(EnvRuntime::new);
+                                    persist(&shared);
+                                    if let Some(runtime) = runtimes.get_mut(&env_id) {
+                                        start_connect(&shared, runtime, &config, &connect_tx);
+                                    }
+                                }
+                                Command::RemoveEnvironment(env_id) => {
+                                    if let Some(mut runtime) = runtimes.remove(&env_id) {
+                                        runtime.abort_tasks();
+                                    }
+                                    {
+                                        let mut sh = shared.lock().unwrap();
+                                        sh.remove_environment(&env_id);
+                                    }
+                                    persist(&shared);
+                                }
+                                Command::ConnectEnvironment(env_id) => {
+                                    if let Some(config) = environment_config(&shared, &env_id) {
+                                        let runtime = runtimes
+                                            .entry(env_id.clone())
+                                            .or_insert_with(EnvRuntime::new);
+                                        start_connect(&shared, runtime, &config, &connect_tx);
+                                    }
+                                }
+                                Command::DisconnectEnvironment(env_id) => {
+                                    if let Some(runtime) = runtimes.get_mut(&env_id) {
+                                        runtime.abort_tasks();
+                                    }
+                                    if let Some(env) = shared
+                                        .lock()
+                                        .unwrap()
+                                        .environment_mut(&env_id)
+                                    {
+                                        env.connected = false;
+                                        env.connecting = false;
+                                        env.live = false;
+                                        env.error = None;
                                     }
                                 }
                                 Command::SaveConfig => {
                                     persist(&shared);
                                 }
-                                Command::ApplyConnection(connection) => {
-                                    {
-                                        let mut sh = shared.lock().unwrap();
-                                        if let crate::remote::ConnectionConfig::Remote(remote) = &connection {
-                                            sh.last_remote = Some(remote.clone());
-                                        }
-                                        sh.connection = connection;
-                                        sh.connected = false;
-                                        sh.remote_connecting = sh.connection.is_remote();
-                                        sh.remote_error = None;
-                                        sh.error = None;
-                                    }
-                                    persist(&shared);
-                                    if let Some(task) = remote_tunnel.take() {
-                                        task.abort();
-                                    }
-                                    {
-                                        let mut sh = shared.lock().unwrap();
-                                        sh.active_api = None;
-                                        sh.api_generation = sh.api_generation.wrapping_add(1);
-                                    }
-                                    sse_kick.notify_waiters();
-                                    last_connect_attempt = Instant::now();
-                                    api = connect(
-                                        &shared,
-                                        &mut catalog_last,
-                                        &mut remote_tunnel,
-                                        &sse_kick,
-                                    )
-                                    .await;
+                            }
+                        }
+
+                        outcome = connect_rx.recv() => {
+                            let Some(outcome) = outcome else {
+                                continue;
+                            };
+                            let env_id = outcome.env_id.clone();
+                            let generation = outcome.generation;
+                            let Some(runtime) = runtimes.get_mut(&env_id) else {
+                                if let Some(task) = outcome.tunnel {
+                                    task.abort();
                                 }
-                                Command::SetModel { session_id, model } => {
-                                    if let Some(api_ref) = &api {
-                                        match api_ref
-                                            .set_session_model(&session_id, &model)
-                                            .await
-                                        {
-                                            Ok(_) => {
-                                                shared
-                                                    .lock()
-                                                    .unwrap()
-                                                    .set_model(&session_id, &model);
-                                            }
-                                            Err(err) => {
-                                                set_detail_error(
-                                                    &shared,
-                                                    &session_id,
-                                                    err.to_string(),
-                                                );
-                                            }
-                                        }
-                                    } else {
-                                        set_detail_error(
-                                            &shared,
-                                            &session_id,
-                                            crate::tr!("Service OpenCode non connecté.").into(),
-                                        );
-                                    }
+                                continue;
+                            };
+                            if runtime.attempt != generation {
+                                if let Some(task) = outcome.tunnel {
+                                    task.abort();
                                 }
+                                continue;
+                            }
+                            if let Some(api) = apply_connect_outcome(&shared, runtime, outcome) {
+                                load_models(&api, &shared, &env_id).await;
+                                let _ = refresh_tracked(&api, &shared, &env_id, true).await;
+                                refresh_catalog(&api, &shared, &env_id).await;
+                                runtime.catalog_last = Instant::now();
                             }
                         }
 
                         _ = slow.tick() => {
-                            tick_count += 1;
-                            if remote_tunnel.as_ref().is_some_and(|task| task.is_finished()) {
-                                reset_connection(
-                                    &shared,
-                                    &mut remote_tunnel,
-                                    &sse_kick,
-                                    crate::tr!("Tunnel SSH interrompu.").to_string(),
-                                );
-                                api = None;
-                            }
-                            let auto_retry = {
-                                let sh = shared.lock().unwrap();
-                                !sh.connection.is_remote() || sh.remote_error.is_none()
-                            };
-                            if api.is_none()
-                                && auto_retry
-                                && last_connect_attempt.elapsed() >= Duration::from_secs(5)
-                            {
-                                last_connect_attempt = Instant::now();
-                                api = connect(&shared, &mut catalog_last, &mut remote_tunnel, &sse_kick).await;
-                            }
-                            let mut lost = false;
-                            if let Some(api_ref) = &api {
-                                let heavy = tick_count.is_multiple_of(3);
-                                if let Err(err) = refresh_tracked(api_ref, &shared, heavy).await {
-                                    eprintln!("[engine] rafraîchissement impossible: {err}");
-                                    reset_connection(
+                            let envs = environment_configs(&shared);
+                            for config in envs {
+                                let runtime = runtimes
+                                    .entry(config.id.clone())
+                                    .or_insert_with(EnvRuntime::new);
+
+                                if runtime.tunnel.as_ref().is_some_and(|task| task.is_finished()) {
+                                    reset_env(
                                         &shared,
-                                        &mut remote_tunnel,
-                                        &sse_kick,
-                                        crate::tr!("Connexion au service OpenCode perdue : {}", err),
+                                        runtime,
+                                        &config.id,
+                                        crate::tr!("Tunnel SSH interrompu.").to_string(),
                                     );
-                                    lost = true;
-                                } else {
-                                    if catalog_last.elapsed() > Duration::from_secs(20) {
-                                        refresh_catalog(api_ref, &shared).await;
-                                        catalog_last = Instant::now();
-                                    }
-                                    if tick_count.is_multiple_of(30) {
-                                        load_models(api_ref, &shared).await;
-                                    }
                                 }
-                            }
-                            if lost {
-                                api = None;
+
+                                let paused = shared
+                                    .lock()
+                                    .unwrap()
+                                    .environment(&config.id)
+                                    .map(|env| env.paused)
+                                    .unwrap_or(false);
+                                // Le local se reconnecte tout seul. Un distant en
+                                // erreur attend une action explicite (bouton
+                                // Réessayer) pour ne pas marteler le serveur.
+                                let auto_retry = !paused
+                                    && (config.remote.is_none()
+                                        || shared
+                                            .lock()
+                                            .unwrap()
+                                            .environment(&config.id)
+                                            .is_some_and(|env| env.error.is_none()));
+                                if runtime.api.is_none()
+                                    && !runtime.connecting
+                                    && auto_retry
+                                    && runtime.last_connect_attempt.elapsed() >= Duration::from_secs(5)
+                                {
+                                    start_connect(&shared, runtime, &config, &connect_tx);
+                                }
+
+                                let Some(api) = runtime.api.clone() else {
+                                    continue;
+                                };
+                                runtime.tick_count += 1;
+                                let heavy = runtime.tick_count.is_multiple_of(3);
+                                if let Err(err) =
+                                    refresh_tracked(&api, &shared, &config.id, heavy).await
+                                {
+                                    eprintln!(
+                                        "[engine] rafraîchissement {} impossible: {err}",
+                                        config.id
+                                    );
+                                    reset_env(
+                                        &shared,
+                                        runtime,
+                                        &config.id,
+                                        crate::tr!(
+                                            "Connexion au service OpenCode perdue : {}",
+                                            err
+                                        )
+                                        .to_string(),
+                                    );
+                                    continue;
+                                }
+                                if runtime.catalog_last.elapsed() > Duration::from_secs(20) {
+                                    refresh_catalog(&api, &shared, &config.id).await;
+                                    runtime.catalog_last = Instant::now();
+                                }
+                                if runtime.tick_count.is_multiple_of(30) {
+                                    load_models(&api, &shared, &config.id).await;
+                                }
                             }
                         }
 
                         _ = fast.tick() => {
-                            if let Some(api_ref) = &api {
+                            let envs = environment_configs(&shared);
+                            for config in envs {
+                                let Some(runtime) = runtimes.get_mut(&config.id) else {
+                                    continue;
+                                };
+                                let Some(api) = runtime.api.clone() else {
+                                    continue;
+                                };
                                 let due = {
                                     let sh = shared.lock().unwrap();
                                     match sh.detail.as_ref() {
-                                        None => None,
-                                        Some(d) => {
-                                            let elapsed = detail_last.elapsed();
+                                        Some(d) if d.host == config.id => {
+                                            let elapsed = d
+                                                .last_loaded
+                                                .map(|last| last.elapsed())
+                                                .unwrap_or(Duration::from_secs(10));
                                             let wants = d.needs_reload
                                                 || (d.running && elapsed > Duration::from_millis(800))
                                                 || elapsed > Duration::from_secs(3);
                                             wants.then(|| d.id.clone())
                                         }
+                                        _ => None,
                                     }
                                 };
-                                if let Some(id) = due {
-                                    if let Err(err) = load_detail(api_ref, &shared, &id).await {
-                                        if err.status == Some(404) {
-                                            shared.lock().unwrap().mark_missing(&id);
-                                        } else {
-                                            set_detail_error(&shared, &id, err.to_string());
-                                        }
+                                if let Some(id) = due
+                                    && let Err(err) =
+                                        load_detail(&api, &shared, &config.id, &id).await
+                                {
+                                    if err.status == Some(404) {
+                                        shared.lock().unwrap().mark_missing(&config.id, &id);
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &config.id,
+                                            &id,
+                                            err.to_string(),
+                                        );
                                     }
-                                    detail_last = Instant::now();
                                 }
                             }
                         }
@@ -454,140 +649,177 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
     tx
 }
 
-async fn connect(
+fn environment_configs(shared: &Arc<Mutex<Shared>>) -> Vec<EnvironmentConfig> {
+    shared
+        .lock()
+        .unwrap()
+        .environments
+        .iter()
+        .map(|env| env.config.clone())
+        .collect()
+}
+
+fn environment_config(shared: &Arc<Mutex<Shared>>, id: &str) -> Option<EnvironmentConfig> {
+    shared
+        .lock()
+        .unwrap()
+        .environment(id)
+        .map(|env| env.config.clone())
+}
+
+fn api_for(runtimes: &HashMap<String, EnvRuntime>, env_id: &str) -> Option<Api> {
+    runtimes.get(env_id).and_then(|runtime| runtime.api.clone())
+}
+
+fn start_connect(
     shared: &Arc<Mutex<Shared>>,
-    catalog_last: &mut Instant,
-    remote_tunnel: &mut Option<JoinHandle<()>>,
-    sse_kick: &Arc<Notify>,
-) -> Option<Api> {
-    if let Some(task) = remote_tunnel.take() {
-        task.abort();
-    }
-    let connection = { shared.lock().unwrap().connection.clone() };
+    runtime: &mut EnvRuntime,
+    config: &EnvironmentConfig,
+    tx: &UnboundedSender<ConnectOutcome>,
+) {
+    runtime.abort_tasks();
+    runtime.attempt = runtime.attempt.wrapping_add(1);
+    runtime.generation = runtime.attempt;
+    runtime.connecting = true;
+    runtime.last_connect_attempt = Instant::now();
     {
         let mut sh = shared.lock().unwrap();
-        sh.active_api = None;
-        sh.connected = false;
-        sh.api_generation = sh.api_generation.wrapping_add(1);
-        sh.remote_connecting = connection.is_remote();
-        sh.remote_error = None;
-        sh.error = None;
+        if let Some(env) = sh.environment_mut(&config.id) {
+            env.connected = false;
+            env.connecting = true;
+            env.paused = false;
+            env.live = false;
+            env.error = None;
+            env.service_url.clear();
+        }
     }
-    sse_kick.notify_waiters();
 
-    let (api, remote_label) = match &connection {
-        crate::remote::ConnectionConfig::Local => match Api::discover() {
-            Ok(api) => (api, None),
-            Err(err) => {
-                finish_connection(shared, sse_kick, None, Some(err.to_string()));
-                return None;
-            }
-        },
-        crate::remote::ConnectionConfig::Remote(config) => {
-            match crate::remote::connect(config).await {
+    let generation = runtime.generation;
+    let env_id = config.id.clone();
+    let config = config.clone();
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        let mut tunnel: Option<JoinHandle<()>> = None;
+        let mut label = None;
+        let result = match &config.remote {
+            None => Api::discover(),
+            Some(remote) => match crate::remote::connect(remote).await {
                 Ok(conn) => {
                     eprintln!("[ssh] tunnel {} vers {}", conn.label, conn.service_url);
-                    *remote_tunnel = Some(conn.tunnel);
-                    (conn.api, Some(conn.label))
+                    tunnel = Some(conn.tunnel);
+                    label = Some(conn.label);
+                    Ok(conn.api)
                 }
-                Err(err) => {
-                    finish_connection(shared, sse_kick, None, Some(format!("{err:#}")));
-                    return None;
-                }
-            }
-        }
-    };
+                Err(err) => Err(ApiError {
+                    status: None,
+                    message: format!("{err:#}"),
+                }),
+            },
+        };
 
-    match api.health().await {
-        Ok(_) => {
+        let outcome = match result {
+            Ok(api) => match api.health().await {
+                Ok(_) => ConnectOutcome {
+                    env_id,
+                    generation,
+                    api: Some(api),
+                    tunnel,
+                    label,
+                    error: None,
+                },
+                Err(err) => {
+                    if let Some(task) = &tunnel {
+                        task.abort();
+                    }
+                    ConnectOutcome {
+                        env_id,
+                        generation,
+                        api: None,
+                        tunnel: None,
+                        label: None,
+                        error: Some(err.to_string()),
+                    }
+                }
+            },
+            Err(err) => ConnectOutcome {
+                env_id,
+                generation,
+                api: None,
+                tunnel: None,
+                label: None,
+                error: Some(err.to_string()),
+            },
+        };
+        let _ = tx.send(outcome);
+    });
+}
+
+fn apply_connect_outcome(
+    shared: &Arc<Mutex<Shared>>,
+    runtime: &mut EnvRuntime,
+    outcome: ConnectOutcome,
+) -> Option<Api> {
+    runtime.connecting = false;
+    match outcome.api {
+        Some(api) => {
+            runtime.tunnel = outcome.tunnel;
+            runtime.api = Some(api.clone());
+            runtime.sse = Some(spawn_sse(
+                shared.clone(),
+                outcome.env_id.clone(),
+                api.clone(),
+            ));
             {
                 let mut sh = shared.lock().unwrap();
-                sh.connected = true;
-                sh.error = None;
-                sh.service_url = api.base.clone();
-                sh.active_api = Some(api.clone());
-                sh.api_generation = sh.api_generation.wrapping_add(1);
-                sh.remote_connecting = false;
-                if let Some(label) = remote_label {
-                    sh.remote_connected = true;
-                    sh.remote_label = Some(label);
-                    sh.remote_error = None;
-                } else {
-                    sh.remote_connected = false;
-                    sh.remote_label = None;
-                    sh.remote_error = None;
+                if let Some(env) = sh.environment_mut(&outcome.env_id) {
+                    env.connected = true;
+                    env.connecting = false;
+                    env.paused = false;
+                    env.error = None;
+                    env.service_url = api.base.clone();
                 }
                 sh.now = now_ms();
             }
-            sse_kick.notify_waiters();
-            load_models(&api, shared).await;
-            let _ = refresh_tracked(&api, shared, true).await;
-            refresh_catalog(&api, shared).await;
-            *catalog_last = Instant::now();
+            if let Some(label) = outcome.label {
+                eprintln!("[ssh] connecté à {label}");
+            }
             Some(api)
         }
-        Err(err) => {
-            if let Some(task) = remote_tunnel.take() {
-                task.abort();
+        None => {
+            runtime.abort_tasks();
+            {
+                let mut sh = shared.lock().unwrap();
+                if let Some(env) = sh.environment_mut(&outcome.env_id) {
+                    env.connected = false;
+                    env.connecting = false;
+                    env.live = false;
+                    env.error = outcome.error;
+                }
             }
-            finish_connection(shared, sse_kick, None, Some(err.to_string()));
             None
         }
     }
 }
 
-fn reset_connection(
-    shared: &Arc<Mutex<Shared>>,
-    remote_tunnel: &mut Option<JoinHandle<()>>,
-    sse_kick: &Arc<Notify>,
-    message: String,
-) {
-    if let Some(task) = remote_tunnel.take() {
-        task.abort();
-    }
+fn reset_env(shared: &Arc<Mutex<Shared>>, runtime: &mut EnvRuntime, env_id: &str, message: String) {
+    runtime.abort_tasks();
+    runtime.last_connect_attempt = Instant::now();
     {
         let mut sh = shared.lock().unwrap();
-        sh.connected = false;
-        sh.active_api = None;
-        sh.api_generation = sh.api_generation.wrapping_add(1);
-        sh.remote_connecting = false;
-        sh.remote_connected = false;
-        sh.error = Some(message.clone());
-        if sh.connection.is_remote() {
-            sh.remote_error = Some(message);
+        if let Some(env) = sh.environment_mut(env_id) {
+            env.connected = false;
+            env.connecting = false;
+            env.live = false;
+            env.error = Some(message);
         }
     }
-    sse_kick.notify_waiters();
 }
 
-fn finish_connection(
-    shared: &Arc<Mutex<Shared>>,
-    sse_kick: &Arc<Notify>,
-    api: Option<Api>,
-    error: Option<String>,
-) {
-    {
-        let mut sh = shared.lock().unwrap();
-        sh.connected = false;
-        sh.active_api = api;
-        sh.api_generation = sh.api_generation.wrapping_add(1);
-        sh.remote_connecting = false;
-        sh.remote_connected = false;
-        sh.remote_label = None;
-        if let Some(error) = &error {
-            sh.error = Some(error.clone());
-            if sh.connection.is_remote() {
-                sh.remote_error = Some(error.clone());
-            }
-        }
-    }
-    sse_kick.notify_waiters();
-}
-
-fn set_detail_error(shared: &Arc<Mutex<Shared>>, id: &str, message: String) {
+fn set_detail_error(shared: &Arc<Mutex<Shared>>, env_id: &str, id: &str, message: String) {
     let mut sh = shared.lock().unwrap();
     if let Some(d) = sh.detail.as_mut()
         && d.id == id
+        && d.host == env_id
     {
         let d = Arc::make_mut(d);
         d.loading = false;
@@ -602,8 +834,7 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
         last_sessions,
         last_directory,
         language,
-        connection,
-        last_remote,
+        environments,
         theme_override,
     ) = {
         let sh = shared.lock().unwrap();
@@ -616,8 +847,10 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
             sh.last_sessions.clone(),
             sh.last_directory.clone(),
             sh.language,
-            sh.connection.clone(),
-            sh.last_remote.clone(),
+            sh.environments
+                .iter()
+                .map(|env| env.config.clone())
+                .collect(),
             sh.theme_override.clone(),
         )
     };
@@ -627,53 +860,66 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
         last_sessions,
         last_directory,
         language: Some(language),
-        connection: Some(connection),
-        last_remote,
+        environments,
+        connection: None,
+        last_remote: None,
         theme_override,
     };
     config::save(&cfg);
 }
 
-async fn load_models(api: &Api, shared: &Arc<Mutex<Shared>>) {
+async fn load_models(api: &Api, shared: &Arc<Mutex<Shared>>, env_id: &str) {
     {
-        shared.lock().unwrap().models_loading = true;
+        let mut sh = shared.lock().unwrap();
+        if let Some(env) = sh.environment_mut(env_id) {
+            env.models_loading = true;
+        }
     }
     let models = api.list_models().await;
     let default = api.default_model().await.ok().flatten();
     let mut sh = shared.lock().unwrap();
-    sh.models_loading = false;
+    let Some(env) = sh.environment_mut(env_id) else {
+        return;
+    };
+    env.models_loading = false;
     match models {
         Ok(list) => {
-            let mut meta = std::collections::HashMap::new();
             for model in &list {
                 let info = ModelMeta {
                     context_limit: model.context_limit,
                 };
-                meta.insert(model.id.clone(), info.clone());
+                sh.model_meta.insert(model.id.clone(), info.clone());
                 if !model.provider_id.is_empty() {
-                    meta.insert(format!("{}/{}", model.provider_id, model.id), info);
+                    sh.model_meta
+                        .insert(format!("{}/{}", model.provider_id, model.id), info);
                 }
             }
-            sh.model_catalog = list;
-            sh.model_meta = meta;
-            sh.models_error = None;
+            if let Some(env) = sh.environment_mut(env_id) {
+                env.models = list;
+                env.models_error = None;
+            }
         }
         Err(err) => {
-            sh.models_error = Some(err.to_string());
+            if let Some(env) = sh.environment_mut(env_id) {
+                env.models_error = Some(err.to_string());
+            }
         }
     }
-    if default.is_some() {
-        sh.default_model = default;
+    if default.is_some()
+        && let Some(env) = sh.environment_mut(env_id)
+    {
+        env.default_model = default;
     }
 }
 
-async fn list_dir(api: &Api, shared: &Arc<Mutex<Shared>>, path: &str) {
+async fn list_dir(api: &Api, shared: &Arc<Mutex<Shared>>, env_id: &str, path: &str) {
     {
         let mut sh = shared.lock().unwrap();
         let parent = std::path::Path::new(path)
             .parent()
             .map(|p| p.to_string_lossy().to_string())
             .filter(|p| p != path);
+        sh.dir_env = env_id.to_string();
         sh.dir_listing = Some(crate::state::DirListing {
             path: path.to_string(),
             parent,
@@ -697,22 +943,28 @@ async fn list_dir(api: &Api, shared: &Arc<Mutex<Shared>>, path: &str) {
     }
 }
 
-async fn refresh_catalog(api: &Api, shared: &Arc<Mutex<Shared>>) {
+async fn refresh_catalog(api: &Api, shared: &Arc<Mutex<Shared>>, env_id: &str) {
     {
         let mut sh = shared.lock().unwrap();
-        sh.catalog_loading = true;
+        if let Some(env) = sh.environment_mut(env_id) {
+            env.catalog_loading = true;
+        }
     }
     match api.list_sessions(500).await {
         Ok(list) => {
             let mut sh = shared.lock().unwrap();
-            sh.catalog = list;
-            sh.catalog_loading = false;
-            sh.catalog_error = None;
+            if let Some(env) = sh.environment_mut(env_id) {
+                env.catalog = list;
+                env.catalog_loading = false;
+                env.catalog_error = None;
+            }
         }
         Err(err) => {
             let mut sh = shared.lock().unwrap();
-            sh.catalog_loading = false;
-            sh.catalog_error = Some(err.to_string());
+            if let Some(env) = sh.environment_mut(env_id) {
+                env.catalog_loading = false;
+                env.catalog_error = Some(err.to_string());
+            }
         }
     }
 }
@@ -720,12 +972,17 @@ async fn refresh_catalog(api: &Api, shared: &Arc<Mutex<Shared>>) {
 async fn refresh_tracked(
     api: &Api,
     shared: &Arc<Mutex<Shared>>,
+    env_id: &str,
     heavy: bool,
 ) -> Result<(), ApiError> {
     let active = api.active_sessions().await?;
-    let ids = {
+    let ids: Vec<String> = {
         let sh = shared.lock().unwrap();
-        sh.tracked_ids()
+        sh.tracked
+            .iter()
+            .filter(|t| t.host == env_id)
+            .map(|t| t.id.clone())
+            .collect()
     };
 
     let fetches = join_all(ids.into_iter().map(|id| async move {
@@ -760,17 +1017,15 @@ async fn refresh_tracked(
     .await;
 
     let mut sh = shared.lock().unwrap();
-    sh.now = now_ms();
-    sh.last_sync = sh.now;
-    sh.set_active(active);
-    sh.connected = true;
-    sh.error = None;
-
     let catalog_parents: Vec<(String, String)> = sh
-        .catalog
-        .iter()
-        .filter_map(|s| s.parent_id.clone().map(|p| (s.id.clone(), p)))
-        .collect();
+        .environment(env_id)
+        .map(|env| {
+            env.catalog
+                .iter()
+                .filter_map(|s| s.parent_id.clone().map(|p| (s.id.clone(), p)))
+                .collect()
+        })
+        .unwrap_or_default();
     for (id, parent) in catalog_parents {
         sh.parents.insert(id, parent);
     }
@@ -780,18 +1035,33 @@ async fn refresh_tracked(
         }
     }
 
-    sh.refresh_detail_active();
+    let now = now_ms();
+    sh.now = now;
+    sh.last_sync = now;
+    sh.set_active(env_id, active);
+    if let Some(env) = sh.environment_mut(env_id) {
+        env.connected = true;
+        env.connecting = false;
+        env.error = None;
+        env.last_sync = now;
+    }
+    sh.refresh_detail_active(env_id);
     for (id, fetch) in fetches {
-        sh.apply_fetch(&id, fetch);
+        sh.apply_fetch(env_id, &id, fetch);
     }
     Ok(())
 }
 
-async fn load_detail(api: &Api, shared: &Arc<Mutex<Shared>>, id: &str) -> Result<(), ApiError> {
+async fn load_detail(
+    api: &Api,
+    shared: &Arc<Mutex<Shared>>,
+    env_id: &str,
+    id: &str,
+) -> Result<(), ApiError> {
     let info = match api.get_session(id).await? {
         Some(info) => info,
         None => {
-            shared.lock().unwrap().mark_missing(id);
+            shared.lock().unwrap().mark_missing(env_id, id);
             return Ok(());
         }
     };
@@ -808,6 +1078,7 @@ async fn load_detail(api: &Api, shared: &Arc<Mutex<Shared>>, id: &str) -> Result
     let mut sh = shared.lock().unwrap();
     sh.now = now_ms();
     sh.apply_detail(
+        env_id,
         id,
         DetailFetch {
             info: Some(info),
@@ -818,86 +1089,78 @@ async fn load_detail(api: &Api, shared: &Arc<Mutex<Shared>>, id: &str) -> Result
             context_limit,
         },
     );
+    if let Some(detail) = sh.detail.as_mut()
+        && detail.id == id
+        && detail.host == env_id
+    {
+        Arc::make_mut(detail).last_loaded = Some(Instant::now());
+    }
     Ok(())
 }
 
-async fn sse_supervisor(shared: Arc<Mutex<Shared>>, kick: Arc<Notify>) {
-    loop {
-        let (api, generation) = {
-            let sh = shared.lock().unwrap();
-            (sh.active_api.clone(), sh.api_generation)
-        };
-        let Some(api) = api else {
-            tokio::time::sleep(Duration::from_secs(1)).await;
-            continue;
-        };
-        match api.events().await {
-            Ok(resp) => {
-                let still_current = { shared.lock().unwrap().api_generation == generation };
-                if !still_current {
-                    continue;
+fn spawn_sse(shared: Arc<Mutex<Shared>>, env_id: String, api: Api) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match api.events().await {
+                Ok(resp) => {
+                    if let Some(env) = shared.lock().unwrap().environment_mut(&env_id) {
+                        env.live = true;
+                    }
+                    if let Err(err) = consume_events(resp, &shared, &env_id).await {
+                        eprintln!("[sse] flux interrompu ({}): {err}", env_id);
+                    }
+                    if let Some(env) = shared.lock().unwrap().environment_mut(&env_id) {
+                        env.live = false;
+                    }
                 }
-                shared.lock().unwrap().live = true;
-                if let Err(err) = consume_events(resp, &shared, &kick, generation).await {
-                    eprintln!("[sse] flux interrompu: {err}");
+                Err(err) => {
+                    if let Some(env) = shared.lock().unwrap().environment_mut(&env_id) {
+                        env.live = false;
+                    }
+                    eprintln!("[sse] connexion impossible ({}): {err}", env_id);
                 }
-                shared.lock().unwrap().live = false;
             }
-            Err(err) => {
-                shared.lock().unwrap().live = false;
-                eprintln!("[sse] connexion impossible: {err}");
-            }
+            tokio::time::sleep(Duration::from_secs(2)).await;
         }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-    }
+    })
 }
 
 async fn consume_events(
     resp: reqwest::Response,
     shared: &Arc<Mutex<Shared>>,
-    kick: &Notify,
-    generation: u64,
+    env_id: &str,
 ) -> Result<(), reqwest::Error> {
     let mut stream = resp.bytes_stream();
     let mut buffer: Vec<u8> = Vec::new();
     let mut data_lines: Vec<String> = Vec::new();
-    let mut ticker = tokio::time::interval(Duration::from_secs(2));
 
     loop {
-        tokio::select! {
-            _ = kick.notified() => return Ok(()),
-            _ = ticker.tick() => {
-                if shared.lock().unwrap().api_generation != generation {
-                    return Ok(());
-                }
-            }
-            chunk = stream.next() => {
-                let Some(chunk) = chunk else { break };
-                let chunk = chunk?;
-                buffer.extend_from_slice(&chunk);
-                while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
-                    let raw: Vec<u8> = buffer.drain(..=pos).collect();
-                    let line = String::from_utf8_lossy(&raw);
-                    let line = line.trim_end_matches(['\r', '\n']);
-                    if line.is_empty() {
-                        if !data_lines.is_empty() {
-                            let payload = data_lines.join("\n");
-                            data_lines.clear();
-                            if let Ok(value) = serde_json::from_str::<Value>(&payload) {
-                                handle_event(shared, &value);
-                            }
-                        }
-                    } else if let Some(rest) = line.strip_prefix("data:") {
-                        data_lines.push(rest.trim_start().to_string());
+        let Some(chunk) = stream.next().await else {
+            break;
+        };
+        let chunk = chunk?;
+        buffer.extend_from_slice(&chunk);
+        while let Some(pos) = buffer.iter().position(|&b| b == b'\n') {
+            let raw: Vec<u8> = buffer.drain(..=pos).collect();
+            let line = String::from_utf8_lossy(&raw);
+            let line = line.trim_end_matches(['\r', '\n']);
+            if line.is_empty() {
+                if !data_lines.is_empty() {
+                    let payload = data_lines.join("\n");
+                    data_lines.clear();
+                    if let Ok(value) = serde_json::from_str::<Value>(&payload) {
+                        handle_event(shared, env_id, &value);
                     }
                 }
+            } else if let Some(rest) = line.strip_prefix("data:") {
+                data_lines.push(rest.trim_start().to_string());
             }
         }
     }
     Ok(())
 }
 
-fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
+fn handle_event(shared: &Arc<Mutex<Shared>>, env_id: &str, event: &Value) {
     let ty = event["type"].as_str().unwrap_or_default();
     let data = &event["data"];
     let created = event["created"].as_i64().unwrap_or_else(now_ms);
@@ -910,29 +1173,36 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
         "session.status" => {
             let status = data["status"]["type"].as_str().unwrap_or_default();
             match status {
-                "busy" | "running" => sh.set_running(sid, true, created, None),
-                "idle" => sh.set_running(sid, false, created, None),
+                "busy" | "running" => sh.set_running(env_id, sid, true, created, None),
+                "idle" => sh.set_running(env_id, sid, false, created, None),
                 "retry" => {
                     let attempt = data["status"]["attempt"].as_u64().unwrap_or(0) as u32;
                     let message = data["status"]["message"]
                         .as_str()
                         .unwrap_or(crate::tr!("nouvelle tentative"))
                         .to_string();
-                    sh.set_running(sid, true, created, None);
-                    sh.set_retry(sid, attempt, message);
+                    sh.set_running(env_id, sid, true, created, None);
+                    sh.set_retry(env_id, sid, attempt, message);
                 }
                 _ => {}
             }
         }
-        "session.execution.started" => sh.set_running(sid, true, created, None),
-        "session.execution.succeeded" => sh.set_running(sid, false, created, Some("succeeded")),
-        "session.execution.failed" => sh.set_running(sid, false, created, Some("failed")),
-        "session.execution.interrupted" => sh.set_running(sid, false, created, Some("interrupted")),
-        "session.idle" => sh.set_running(sid, false, created, None),
+        "session.execution.started" => sh.set_running(env_id, sid, true, created, None),
+        "session.execution.succeeded" => {
+            sh.set_running(env_id, sid, false, created, Some("succeeded"))
+        }
+        "session.execution.failed" => sh.set_running(env_id, sid, false, created, Some("failed")),
+        "session.execution.interrupted" => {
+            sh.set_running(env_id, sid, false, created, Some("interrupted"))
+        }
+        "session.idle" => sh.set_running(env_id, sid, false, created, None),
         "session.usage.updated" => {
             let tokens = Tokens::from_value(&data["tokens"]);
             let cost = data["cost"].as_f64().unwrap_or(0.0);
-            if let Some(t) = sh.tracked.iter_mut().find(|t| t.id == sid)
+            if let Some(t) = sh
+                .tracked
+                .iter_mut()
+                .find(|t| t.id == sid && t.host == env_id)
                 && let Some(info) = &mut t.info
             {
                 info.tokens = tokens;
@@ -940,6 +1210,7 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
             }
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 let d = Arc::make_mut(d);
                 if let Some(info) = &mut d.info {
@@ -950,16 +1221,22 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
         }
         "session.renamed" => {
             let title = data["title"].as_str().unwrap_or_default().to_string();
-            if let Some(t) = sh.tracked.iter_mut().find(|t| t.id == sid)
+            if let Some(t) = sh
+                .tracked
+                .iter_mut()
+                .find(|t| t.id == sid && t.host == env_id)
                 && let Some(info) = &mut t.info
             {
                 info.title = title.clone();
             }
-            if let Some(info) = sh.catalog.iter_mut().find(|s| s.id == sid) {
+            if let Some(env) = sh.environment_mut(env_id)
+                && let Some(info) = env.catalog.iter_mut().find(|s| s.id == sid)
+            {
                 info.title = title.clone();
             }
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 let d = Arc::make_mut(d);
                 if let Some(info) = &mut d.info {
@@ -967,12 +1244,13 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
                 }
             }
         }
-        "session.deleted" => sh.mark_missing(sid),
+        "session.deleted" => sh.mark_missing(env_id, sid),
         "session.text.delta" => {
             let delta = data["delta"].as_str().unwrap_or_default();
             let msg_id = data["assistantMessageID"].as_str().unwrap_or_default();
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 let d = Arc::make_mut(d);
                 if d.streaming_msg_id.as_deref() != Some(msg_id) {
@@ -987,6 +1265,7 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
             let text = data["text"].as_str().unwrap_or_default();
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 let d = Arc::make_mut(d);
                 if !text.is_empty() {
@@ -999,6 +1278,7 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
             let delta = data["delta"].as_str().unwrap_or_default();
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 Arc::make_mut(d).streaming_reasoning.push_str(delta);
             }
@@ -1013,6 +1293,7 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
         | "session.tool.input.ended" => {
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 Arc::make_mut(d).needs_reload = true;
             }
@@ -1025,6 +1306,7 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
                 }
                 if let Some(d) = sh.detail.as_mut()
                     && d.id == sid
+                    && d.host == env_id
                 {
                     let d = Arc::make_mut(d);
                     if !d.permissions.iter().any(|p| p.id == permission.id) {
@@ -1040,6 +1322,7 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, event: &Value) {
             }
             if let Some(d) = sh.detail.as_mut()
                 && d.id == sid
+                && d.host == env_id
             {
                 Arc::make_mut(d).permissions.retain(|p| p.id != request_id);
             }

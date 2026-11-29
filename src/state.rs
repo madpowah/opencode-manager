@@ -2,15 +2,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use serde_json::Value;
 
-use crate::api::Api;
 use crate::i18n::Language;
 use crate::model::{
     FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, SessionInfo,
 };
-use crate::remote::{ConnectionConfig, RemoteConfig};
+use crate::remote::EnvironmentConfig;
 
 #[derive(Clone, Debug, Default)]
 pub struct Tracked {
@@ -52,6 +52,7 @@ impl Tracked {
 #[derive(Clone, Debug)]
 pub struct Detail {
     pub id: String,
+    pub host: String,
     pub info: Option<SessionInfo>,
     pub messages: Vec<Value>,
     pub permissions: Vec<PermissionReq>,
@@ -67,12 +68,15 @@ pub struct Detail {
     pub context_tokens: u64,
     pub context_limit: u64,
     pub missing: bool,
+    /// Dernier chargement du détail, pour espacer les rafraîchissements.
+    pub last_loaded: Option<Instant>,
 }
 
 impl Detail {
-    pub fn new(id: String) -> Self {
+    pub fn new(host: String, id: String) -> Self {
         Self {
             id,
+            host,
             info: None,
             messages: Vec::new(),
             permissions: Vec::new(),
@@ -88,6 +92,7 @@ impl Detail {
             context_tokens: 0,
             context_limit: 0,
             missing: false,
+            last_loaded: None,
         }
     }
 
@@ -120,22 +125,32 @@ impl DirListing {
     }
 }
 
-#[derive(Default)]
-pub struct Shared {
+#[derive(Clone, Debug, Default)]
+pub struct EnvironmentState {
+    pub config: EnvironmentConfig,
     pub connected: bool,
-    pub live: bool,
-    pub service_url: String,
+    pub connecting: bool,
+    /// Déconnexion volontaire : la reconnexion automatique est suspendue.
+    pub paused: bool,
     pub error: Option<String>,
-    pub tracked: Vec<Tracked>,
-    pub active: HashSet<String>,
     pub catalog: Vec<SessionInfo>,
     pub catalog_loading: bool,
     pub catalog_error: Option<String>,
-    pub model_meta: HashMap<String, ModelMeta>,
-    pub model_catalog: Vec<ModelInfo>,
+    pub models: Vec<ModelInfo>,
     pub default_model: Option<ModelInfo>,
     pub models_loading: bool,
     pub models_error: Option<String>,
+    pub active: HashSet<String>,
+    pub last_sync: i64,
+    pub live: bool,
+    pub service_url: String,
+}
+
+#[derive(Default)]
+pub struct Shared {
+    pub environments: Vec<EnvironmentState>,
+    pub tracked: Vec<Tracked>,
+    pub model_meta: HashMap<String, ModelMeta>,
     pub parents: HashMap<String, String>,
     pub pending_permissions: HashMap<String, Vec<PermissionReq>>,
     pub detail: Option<Arc<Detail>>,
@@ -143,20 +158,13 @@ pub struct Shared {
     pub last_sync: i64,
     pub last_directory: Option<String>,
     pub dir_listing: Option<DirListing>,
+    pub dir_env: String,
     pub create_pending: bool,
     pub create_error: Option<String>,
     pub created_session: Option<String>,
     pub last_sessions: HashMap<String, String>,
     pub theme_override: Option<String>,
     pub language: Language,
-    pub connection: ConnectionConfig,
-    pub last_remote: Option<RemoteConfig>,
-    pub remote_connected: bool,
-    pub remote_label: Option<String>,
-    pub remote_connecting: bool,
-    pub remote_error: Option<String>,
-    pub active_api: Option<Api>,
-    pub api_generation: u64,
 }
 
 pub struct TrackedFetch {
@@ -184,8 +192,61 @@ impl Shared {
             .or_else(|| self.model_meta.get(&info.model_id))
     }
 
-    pub fn current_host_key(&self) -> String {
-        self.connection.host_key()
+    pub fn environment(&self, id: &str) -> Option<&EnvironmentState> {
+        self.environments.iter().find(|env| env.config.id == id)
+    }
+
+    pub fn environment_mut(&mut self, id: &str) -> Option<&mut EnvironmentState> {
+        self.environments.iter_mut().find(|env| env.config.id == id)
+    }
+
+    pub fn add_environment(&mut self, config: EnvironmentConfig) -> bool {
+        if self
+            .environments
+            .iter()
+            .any(|env| env.config.id == config.id)
+        {
+            return false;
+        }
+        self.environments.push(EnvironmentState {
+            config,
+            ..Default::default()
+        });
+        true
+    }
+
+    pub fn update_environment(&mut self, config: EnvironmentConfig) -> bool {
+        if let Some(env) = self.environment_mut(&config.id) {
+            env.config = config;
+            env.error = None;
+            true
+        } else {
+            self.add_environment(config)
+        }
+    }
+
+    pub fn remove_environment(&mut self, id: &str) -> bool {
+        if id == "local" {
+            return false;
+        }
+        self.environments.retain(|env| env.config.id != id);
+        let removed_ids: Vec<String> = self
+            .tracked
+            .iter()
+            .filter(|tracked| tracked.host == id)
+            .map(|tracked| tracked.id.clone())
+            .collect();
+        self.tracked.retain(|tracked| tracked.host != id);
+        for session_id in removed_ids {
+            self.pending_permissions.remove(&session_id);
+            self.last_sessions
+                .retain(|_, session| session != &session_id);
+        }
+        self.last_sessions.remove(id);
+        if self.detail.as_ref().is_some_and(|detail| detail.host == id) {
+            self.detail = None;
+        }
+        true
     }
 
     pub fn add_tracked(&mut self, id: String, host: String) -> bool {
@@ -199,7 +260,7 @@ impl Shared {
     }
 
     /// Applique le modèle choisi sans attendre le prochain rafraîchissement.
-    pub fn set_model(&mut self, id: &str, model: &ModelRef) {
+    pub fn set_model(&mut self, env_id: &str, id: &str, model: &ModelRef) {
         let limit = self
             .model_meta
             .get(&format!("{}/{}", model.provider_id, model.id))
@@ -216,6 +277,7 @@ impl Shared {
         }
         if let Some(detail) = self.detail.as_mut()
             && detail.id == id
+            && detail.host == env_id
         {
             let detail = Arc::make_mut(detail);
             if let Some(info) = &mut detail.info {
@@ -258,10 +320,6 @@ impl Shared {
         self.tracked.iter().map(|t| t.id.clone()).collect()
     }
 
-    pub fn is_open(&self, id: &str) -> bool {
-        self.detail.as_ref().is_some_and(|d| d.id == id)
-    }
-
     /// Remonte la chaîne des parents pour savoir si `session` appartient au
     /// sous-arbre de `ancestor` (sous-agents imbriqués inclus).
     pub fn is_descendant(&self, session: &str, ancestor: &str) -> bool {
@@ -279,8 +337,15 @@ impl Shared {
     }
 
     /// Applique les données fraîchement récupérées pour une session suivie.
-    pub fn apply_fetch(&mut self, id: &str, fetch: TrackedFetch) {
-        let open = self.is_open(id);
+    pub fn apply_fetch(&mut self, env_id: &str, id: &str, fetch: TrackedFetch) {
+        let active = self
+            .environment(env_id)
+            .map(|env| env.active.clone())
+            .unwrap_or_default();
+        let open = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.id == id && detail.host == env_id);
         if let Some(permissions) = &fetch.permissions {
             if permissions.is_empty() {
                 self.pending_permissions.remove(id);
@@ -293,11 +358,10 @@ impl Shared {
         let children_with_status: Vec<(SessionInfo, bool)> = fetch
             .children
             .iter()
-            .map(|c| (c.clone(), self.active.contains(&c.id)))
+            .map(|c| (c.clone(), active.contains(&c.id)))
             .collect();
-        let running = self.active.contains(id);
-        let subagents_running = self
-            .active
+        let running = active.contains(id);
+        let subagents_running = active
             .iter()
             .filter(|active_id| self.is_descendant(active_id, id))
             .count();
@@ -305,6 +369,7 @@ impl Shared {
 
         if let Some(detail) = self.detail.as_mut()
             && detail.id == id
+            && detail.host == env_id
         {
             let detail = Arc::make_mut(detail);
             if let Some(permissions) = &fetch.permissions {
@@ -360,16 +425,21 @@ impl Shared {
         }
     }
 
-    pub fn apply_detail(&mut self, id: &str, fetch: DetailFetch) {
-        let running = self.active.contains(id);
+    pub fn apply_detail(&mut self, env_id: &str, id: &str, fetch: DetailFetch) {
+        let active = self
+            .environment(env_id)
+            .map(|env| env.active.clone())
+            .unwrap_or_default();
+        let running = active.contains(id);
         let running_since = fetch.info.as_ref().and_then(|i| i.busy);
         let children: Vec<(SessionInfo, bool)> = fetch
             .children
             .into_iter()
-            .map(|c| (c.clone(), self.active.contains(&c.id)))
+            .map(|c| (c.clone(), active.contains(&c.id)))
             .collect();
         if let Some(detail) = self.detail.as_mut()
             && detail.id == id
+            && detail.host == env_id
         {
             let detail = Arc::make_mut(detail);
             let stream_id = detail.streaming_msg_id.clone();
@@ -402,13 +472,18 @@ impl Shared {
         }
     }
 
-    pub fn mark_missing(&mut self, id: &str) {
-        if let Some(t) = self.tracked.iter_mut().find(|t| t.id == id) {
+    pub fn mark_missing(&mut self, env_id: &str, id: &str) {
+        if let Some(t) = self
+            .tracked
+            .iter_mut()
+            .find(|t| t.id == id && t.host == env_id)
+        {
             t.missing = true;
             t.running = false;
         }
         if let Some(d) = self.detail.as_mut()
             && d.id == id
+            && d.host == env_id
         {
             let d = Arc::make_mut(d);
             d.missing = true;
@@ -418,8 +493,25 @@ impl Shared {
         }
     }
 
-    pub fn set_running(&mut self, id: &str, running: bool, ts: i64, outcome: Option<&str>) {
-        let open = self.is_open(id);
+    pub fn set_running(
+        &mut self,
+        env_id: &str,
+        id: &str,
+        running: bool,
+        ts: i64,
+        outcome: Option<&str>,
+    ) {
+        if let Some(env) = self.environment_mut(env_id) {
+            if running {
+                env.active.insert(id.to_string());
+            } else {
+                env.active.remove(id);
+            }
+        }
+        let open = self
+            .detail
+            .as_ref()
+            .is_some_and(|detail| detail.id == id && detail.host == env_id);
         if let Some(t) = self.tracked.iter_mut().find(|t| t.id == id) {
             if running {
                 if !t.running || t.running_since.is_none() {
@@ -445,6 +537,7 @@ impl Shared {
         }
         if let Some(d) = self.detail.as_mut()
             && d.id == id
+            && d.host == env_id
         {
             let d = Arc::make_mut(d);
             d.running = running;
@@ -459,15 +552,17 @@ impl Shared {
         }
     }
 
-    pub fn set_retry(&mut self, id: &str, attempt: u32, message: String) {
+    pub fn set_retry(&mut self, _env_id: &str, id: &str, attempt: u32, message: String) {
         if let Some(t) = self.tracked.iter_mut().find(|t| t.id == id) {
             t.retry = Some(attempt);
             t.retry_message = Some(message);
         }
     }
 
-    pub fn set_active(&mut self, active: Vec<String>) {
-        self.active = active.into_iter().collect();
+    pub fn set_active(&mut self, env_id: &str, active: Vec<String>) {
+        if let Some(env) = self.environment_mut(env_id) {
+            env.active = active.into_iter().collect();
+        }
     }
 
     /// Nombre de demandes de permission en attente pour une session et tous
@@ -483,16 +578,23 @@ impl Shared {
             .sum()
     }
 
-    pub fn refresh_detail_active(&mut self) {
+    pub fn refresh_detail_active(&mut self, env_id: &str) {
         let Some(detail) = self.detail.as_ref() else {
             return;
         };
+        if detail.host != env_id {
+            return;
+        }
         let id = detail.id.clone();
-        let running = self.active.contains(&id);
+        let active = self
+            .environment(env_id)
+            .map(|env| env.active.clone())
+            .unwrap_or_default();
+        let running = active.contains(&id);
         let child_status: Vec<bool> = detail
             .children
             .iter()
-            .map(|(child, _)| self.active.contains(&child.id))
+            .map(|(child, _)| active.contains(&child.id))
             .collect();
         if let Some(detail) = self.detail.as_mut() {
             let detail = Arc::make_mut(detail);
@@ -518,7 +620,6 @@ mod tests {
     #[test]
     fn tracked_sessions_keep_their_host_and_last_session_cleanup() {
         let mut shared = Shared::default();
-        assert_eq!(shared.current_host_key(), "local");
         shared.add_tracked("ses_local".into(), "local".into());
         shared.add_tracked("ses_remote".into(), "ssh://alice@host:22".into());
         shared

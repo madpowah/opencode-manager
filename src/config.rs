@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::Language;
-use crate::remote::{ConnectionConfig, RemoteConfig};
+use crate::remote::{ConnectionConfig, EnvironmentConfig, RemoteConfig};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Config {
@@ -19,8 +19,11 @@ pub struct Config {
     #[serde(default)]
     pub language: Option<Language>,
     #[serde(default)]
+    pub environments: Vec<EnvironmentConfig>,
+    // Champs de migration des versions précédentes.
+    #[serde(default, skip_serializing)]
     pub connection: Option<ConnectionConfig>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub last_remote: Option<RemoteConfig>,
     #[serde(default)]
     pub tracked_hosts: HashMap<String, String>,
@@ -43,6 +46,44 @@ pub fn config_dir() -> PathBuf {
 
 pub fn config_path() -> PathBuf {
     config_dir().join("config.json")
+}
+
+impl Config {
+    /// Environnements à charger, avec migration depuis l'ancienne connexion
+    /// unique et le local toujours en premier.
+    pub fn normalized_environments(&self) -> Vec<EnvironmentConfig> {
+        let mut migrated = self.environments.clone();
+        if migrated.is_empty() {
+            if let Some(ConnectionConfig::Remote(remote)) = &self.connection {
+                migrated.push(EnvironmentConfig::from_remote(remote.clone(), None));
+            }
+            if let Some(remote) = &self.last_remote {
+                let env = EnvironmentConfig::from_remote(remote.clone(), None);
+                if !migrated.iter().any(|item| item.id == env.id) {
+                    migrated.push(env);
+                }
+            }
+        }
+
+        let mut seen = std::collections::HashSet::new();
+        let mut out = Vec::new();
+        out.push(EnvironmentConfig::local());
+        seen.insert("local".to_string());
+        for env in migrated {
+            if env.id == "local" {
+                if let Some(local) = out.first_mut()
+                    && !env.name.trim().is_empty()
+                {
+                    local.name = env.name;
+                }
+                continue;
+            }
+            if seen.insert(env.id.clone()) {
+                out.push(env);
+            }
+        }
+        out
+    }
 }
 
 pub fn load() -> Config {
@@ -114,6 +155,44 @@ mod tests {
     fn theme_override_is_deserialized() {
         let config: Config = serde_json::from_str(r#"{"theme_override":"tokyonight"}"#).unwrap();
         assert_eq!(config.theme_override.as_deref(), Some("tokyonight"));
+    }
+
+    #[test]
+    fn migrates_legacy_connection_and_last_remote() {
+        let config: Config = serde_json::from_str(
+            r#"{
+                "connection": {"mode": "local"},
+                "last_remote": {
+                    "host": "Example.ORG",
+                    "port": 22,
+                    "user": "debian",
+                    "auth": {"method": "password", "password": "secret"},
+                    "service_file": null
+                }
+            }"#,
+        )
+        .unwrap();
+        let envs = config.normalized_environments();
+        assert_eq!(envs.len(), 2);
+        assert_eq!(envs[0].id, "local");
+        assert_eq!(envs[1].id, "ssh://debian@example.org");
+        assert_eq!(envs[1].label(), "debian@Example.ORG:22");
+    }
+
+    #[test]
+    fn environments_are_deduplicated_with_local_first() {
+        let remote = r#"{"host":"example.org","port":22,"user":"debian","auth":{"method":"password","password":"secret"},"service_file":null}"#;
+        let raw = format!(
+            r#"{{"environments":[
+                {{"id":"ssh://debian@example.org","name":"Build","remote":{remote}}},
+                {{"id":"ssh://debian@example.org","name":"Duplicate","remote":{remote}}}
+            ]}}"#
+        );
+        let config: Config = serde_json::from_str(&raw).unwrap();
+        let envs = config.normalized_environments();
+        assert_eq!(envs.len(), 2);
+        assert!(envs[0].is_local());
+        assert_eq!(envs[1].label(), "Build");
     }
 
     #[test]

@@ -135,24 +135,26 @@ fn probe() -> eframe::Result<()> {
     }
 
     let sh = shared.lock().unwrap();
-    println!("connecté      : {}", sh.connected);
-    println!("flux SSE      : {}", sh.live);
-    println!("service       : {}", sh.service_url);
-    if let Some(label) = &sh.remote_label {
-        println!("SSH           : {label}");
+    for env in &sh.environments {
+        println!(
+            "environnement : {} [{}] connecté={} live={} service={}",
+            env.config.label(),
+            env.config.id,
+            env.connected,
+            env.live,
+            env.service_url
+        );
+        if let Some(err) = &env.error {
+            println!("  erreur      : {err}");
+        }
+        println!("  catalogue   : {} sessions", env.catalog.len());
     }
-    if let Some(err) = &sh.remote_error {
-        println!("SSH erreur    : {err}");
-    }
-    if let Some(err) = &sh.error {
-        println!("erreur        : {err}");
-    }
-    println!("catalogue     : {} sessions", sh.catalog.len());
     println!("suivies       : {}", sh.tracked.len());
     for t in &sh.tracked {
         println!(
-            "\n- {} [{}]\n  en cours={} depuis={:?} sous-agents={}/{} contexte={}/{}",
+            "\n- {} [{} / {}]\n  en cours={} depuis={:?} sous-agents={}/{} contexte={}/{}",
             t.title(),
+            t.host,
             t.id,
             t.running,
             t.running_since,
@@ -171,9 +173,9 @@ fn probe() -> eframe::Result<()> {
         }
     }
 
-    if let Some(id) = sh.tracked.first().map(|t| t.id.clone()) {
+    if let Some((env, id)) = sh.tracked.first().map(|t| (t.host.clone(), t.id.clone())) {
         drop(sh);
-        let _ = commands.send(engine::Command::Open(id.clone()));
+        let _ = commands.send(engine::Command::Open { env, id });
         std::thread::sleep(Duration::from_secs(2));
         let sh = shared.lock().unwrap();
         if let Some(detail) = &sh.detail {

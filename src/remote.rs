@@ -101,7 +101,65 @@ pub enum ConnectionConfig {
     Remote(RemoteConfig),
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EnvironmentConfig {
+    pub id: String,
+    pub name: String,
+    pub remote: Option<RemoteConfig>,
+}
+
+impl Default for EnvironmentConfig {
+    fn default() -> Self {
+        Self::local()
+    }
+}
+
+impl EnvironmentConfig {
+    pub fn local() -> Self {
+        Self {
+            id: "local".to_string(),
+            name: "Local".to_string(),
+            remote: None,
+        }
+    }
+
+    pub fn from_remote(remote: RemoteConfig, name: Option<String>) -> Self {
+        let id = ConnectionConfig::Remote(remote.clone()).host_key();
+        let name = name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| remote.label());
+        Self {
+            id,
+            name,
+            remote: Some(remote),
+        }
+    }
+
+    pub fn is_local(&self) -> bool {
+        self.remote.is_none()
+    }
+
+    pub fn label(&self) -> String {
+        if self.name.trim().is_empty() {
+            self.remote
+                .as_ref()
+                .map(RemoteConfig::label)
+                .unwrap_or_else(|| "Local".to_string())
+        } else {
+            self.name.clone()
+        }
+    }
+
+    pub fn host_label(&self) -> String {
+        self.remote
+            .as_ref()
+            .map(RemoteConfig::label)
+            .unwrap_or_else(|| "local".to_string())
+    }
+}
+
 impl ConnectionConfig {
+    #[cfg(test)]
     pub fn is_remote(&self) -> bool {
         matches!(self, Self::Remote(_))
     }
@@ -114,18 +172,6 @@ impl ConnectionConfig {
                 "ssh://{}@{}",
                 config.user.trim(),
                 config.host.trim().to_lowercase()
-            ),
-        }
-    }
-
-    pub fn host_label(&self) -> String {
-        match self {
-            Self::Local => "local".to_string(),
-            Self::Remote(config) => format!(
-                "{}@{}:{}",
-                config.user.trim(),
-                config.host.trim(),
-                config.port
             ),
         }
     }
@@ -611,6 +657,25 @@ mod tests {
         .unwrap();
         assert_eq!(url, "http://127.0.0.1:49374");
         assert_eq!(password, "secret");
+    }
+
+    #[test]
+    fn environment_ids_are_stable() {
+        let local = EnvironmentConfig::local();
+        assert_eq!(local.id, "local");
+        let remote = EnvironmentConfig::from_remote(
+            RemoteConfig {
+                host: "Example.ORG".into(),
+                port: 2222,
+                user: "alice".into(),
+                auth: RemoteAuth::default(),
+                service_file: None,
+            },
+            Some("Build server".into()),
+        );
+        assert_eq!(remote.id, "ssh://alice@example.org");
+        assert_eq!(remote.label(), "Build server");
+        assert!(remote.remote.is_some());
     }
 
     #[test]
