@@ -249,6 +249,11 @@ colors follow the resolved theme. Markdown headings use the text color
 (limitation of the `egui_commonmark` renderer, which does not expose a color per
 element type).
 
+Markdown rendering applies the theme's `markdown.*` colors per element:
+headings, bold, italic, inline code and blockquotes. This uses a small local
+patch of `egui_commonmark_backend` (in `vendor/`). List bullets and horizontal
+rules may still use egui defaults.
+
 The theme follows the OpenCode CLI theme by default. In **Settings → Theme**
 you can pick another theme among the embedded themes and the custom themes in
 `~/.config/opencode/themes` or `.opencode/themes`. **Follow OpenCode** goes back
@@ -298,6 +303,8 @@ src/
   config.rs    tracked sessions, directory and language persistence
   i18n.rs      French / English translations
   ui/mod.rs    dashboard, detail view, pickers, chat rendering
+vendor/
+  egui_commonmark_backend/  local patch for per-element Markdown colors
 assets/
   themes.json  embedded OpenCode themes (34 themes)
 ```

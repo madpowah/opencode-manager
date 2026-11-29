@@ -264,6 +264,11 @@ fonds de code et la coloration syntaxique suivent le thème résolu. Les titres
 Markdown reprennent la couleur de texte (limite du moteur de rendu
 `egui_commonmark`, qui n'expose pas une couleur par type d'élément).
 
+Le rendu Markdown applique les couleurs `markdown.*` du thème par élément :
+titres, gras, italique, code inline et citations. Cela passe par un petit patch
+local de `egui_commonmark_backend` (dossier `vendor/`). Les puces de listes et
+les règles horizontales peuvent encore utiliser les couleurs egui par défaut.
+
 Le thème suit par défaut celui du CLI OpenCode. Dans **Paramètres → Thème**,
 tu peux choisir un autre thème parmi les thèmes intégrés et les thèmes custom
 présents dans `~/.config/opencode/themes` ou `.opencode/themes`. L'option
@@ -316,6 +321,8 @@ src/
   config.rs    persistance des sessions suivies, du répertoire et de la langue
   i18n.rs      traductions françaises / anglaises
   ui/mod.rs    tableau de bord, vue détaillée, sélecteur, rendu du chat
+vendor/
+  egui_commonmark_backend/  patch local pour les couleurs Markdown par élément
 assets/
   themes.json  thèmes intégrés OpenCode (34 thèmes) embarqués
 ```

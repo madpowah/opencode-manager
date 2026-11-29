@@ -137,6 +137,20 @@ pub fn pal() -> Palette {
     global().palette.clone()
 }
 
+/// Installe les couleurs Markdown par élément dans le moteur de rendu.
+pub fn install_markdown_colors(theme: &CliTheme) {
+    egui_commonmark_backend::set_markdown_colors(egui_commonmark_backend::MarkdownColors {
+        text: theme.markdown.text,
+        heading: theme.markdown.heading,
+        strong: theme.markdown.strong,
+        emphasis: theme.markdown.emphasis,
+        code: theme.markdown.code,
+        block_quote: theme.markdown.block_quote,
+        link: theme.markdown.link,
+        link_text: theme.markdown.link_text,
+    });
+}
+
 /// Recharge le thème, avec un nom forcé ou `None` pour suivre la config CLI.
 pub fn load_and_set(name_override: Option<&str>) -> Arc<CliTheme> {
     let theme = Arc::new(CliTheme::load_with_override(name_override));

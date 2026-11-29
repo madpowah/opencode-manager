@@ -1052,8 +1052,6 @@ dependencies = [
 [[package]]
 name = "egui_commonmark_backend"
 version = "0.26.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7ea83d05053e960b4756c0d550ca9ad23632e3d2e811f7822eb9b6b76dcd02f"
 dependencies = [
  "egui",
  "egui_extras",
@@ -2823,12 +2821,13 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "opencode-manager"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "anyhow",
  "eframe",
  "egui",
  "egui_commonmark",
+ "egui_commonmark_backend",
  "egui_extras",
  "futures-util",
  "reqwest",

@@ -123,6 +123,7 @@ impl ManagerApp {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         configure_style(&cc.egui_ctx);
         let theme = cli_theme();
+        crate::theme::install_markdown_colors(&theme);
         let mut markdown_cache = CommonMarkCache::default();
         if let Err(err) = markdown_cache
             .add_syntax_theme_from_bytes(theme.syntax_theme_name.clone(), theme.tm_theme.as_bytes())
@@ -1877,6 +1878,7 @@ impl ManagerApp {
 
     fn apply_theme_override(&mut self, ctx: &egui::Context, theme_override: Option<String>) {
         let loaded = crate::theme::load_and_set(theme_override.as_deref());
+        crate::theme::install_markdown_colors(&loaded);
         if let Ok(mut shared) = self.shared.lock() {
             shared.theme_override = theme_override;
         }
@@ -3211,6 +3213,34 @@ mod tests {
             .map(|(tracked, _)| tracked.id.as_str())
             .collect();
         assert_eq!(order, vec!["waiting", "running", "retry", "inactive"]);
+    }
+
+    #[test]
+    fn markdown_elements_use_theme_colors() {
+        let theme = cli_theme();
+        crate::theme::install_markdown_colors(&theme);
+        egui::__run_test_ui(|ui| {
+            let heading = egui_commonmark_backend::misc::Style {
+                heading: Some(0),
+                ..Default::default()
+            }
+            .to_richtext(ui, "Heading");
+            assert_eq!(heading.color_override(), Some(theme.markdown.heading));
+
+            let strong = egui_commonmark_backend::misc::Style {
+                strong: true,
+                ..Default::default()
+            }
+            .to_richtext(ui, "Strong");
+            assert_eq!(strong.color_override(), Some(theme.markdown.strong));
+
+            let code = egui_commonmark_backend::misc::Style {
+                code: true,
+                ..Default::default()
+            }
+            .to_richtext(ui, "code");
+            assert_eq!(code.color_override(), Some(theme.markdown.code));
+        });
     }
 
     #[test]
