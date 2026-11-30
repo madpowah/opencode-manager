@@ -42,6 +42,11 @@ interrompre la session.
   OpenCode en premier.
 - **Changement de modèle** : clic sur le nom du modèle dans l'en-tête ou le
   panneau latéral d'une session.
+- **Tri lisible** : action requise, puis en cours, puis inactives ; à statut
+  égal, la session la plus récemment utilisée passe en premier (y compris
+  juste après la fin d'une exécution).
+- **Renommage** : renomme une session depuis sa carte (icône ✏) ou le panneau
+  latéral ; le titre est enregistré dans OpenCode et reste recherchable.
 - **Sélecteur de sessions** : recherche par titre, dossier, agent ou ID,
   filtre pour inclure ou masquer les sous-agents.
 - **Suivi persistant** : la liste des sessions suivies est conservée entre deux
@@ -193,6 +198,14 @@ d'ajout. La création d'une session et le sélecteur **Suivre** demandent
 l'environnement cible ; le bouton **Nouvelle** d'une section le préremplit.
 
 Cette fenêtre accueillera les prochaines options de l'application.
+
+### Renommer une session
+
+Clique sur l'icône **✏** en haut à droite d'une carte, ou sur **✏ Renommer la
+session** dans le panneau latéral d'une session ouverte. Saisis le nouveau
+titre puis valide avec **Entrée** ou **Renommer**. Le titre est enregistré
+côté OpenCode (il apparaît aussi dans le TUI) et le tri par dernière
+utilisation n'est pas modifié.
 
 ### Répondre aux questions de l'agent
 

@@ -264,6 +264,32 @@ impl Shared {
         true
     }
 
+    /// Applique un nouveau titre sans attendre le prochain rafraîchissement.
+    pub fn set_title(&mut self, env_id: &str, id: &str, title: &str) {
+        if let Some(tracked) = self
+            .tracked
+            .iter_mut()
+            .find(|t| t.id == id && t.host == env_id)
+            && let Some(info) = &mut tracked.info
+        {
+            info.title = title.to_string();
+        }
+        if let Some(env) = self.environment_mut(env_id)
+            && let Some(info) = env.catalog.iter_mut().find(|session| session.id == id)
+        {
+            info.title = title.to_string();
+        }
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == id
+            && detail.host == env_id
+        {
+            let detail = Arc::make_mut(detail);
+            if let Some(info) = &mut detail.info {
+                info.title = title.to_string();
+            }
+        }
+    }
+
     /// Applique le modèle choisi sans attendre le prochain rafraîchissement.
     pub fn set_model(&mut self, env_id: &str, id: &str, model: &ModelRef) {
         let limit = self
@@ -542,6 +568,9 @@ impl Shared {
             } else {
                 t.running = false;
                 t.running_since = None;
+                // La fin d'exécution est la dernière utilisation connue :
+                // elle sert au tri des sessions de même statut.
+                t.last_activity = t.last_activity.max(ts);
                 if let Some(outcome) = outcome {
                     t.outcome = Some(outcome.to_string());
                 }

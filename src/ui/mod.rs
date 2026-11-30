@@ -115,6 +115,12 @@ struct ModelPicker {
     search: String,
 }
 
+#[derive(Clone)]
+struct RenameTarget {
+    env: String,
+    id: String,
+}
+
 #[derive(Default, Clone)]
 struct FormDraft {
     selected: std::collections::HashMap<String, String>,
@@ -190,6 +196,9 @@ pub struct ManagerApp {
     pending_theme: Option<Option<String>>,
     form_drafts: std::collections::HashMap<String, FormDraft>,
     form_submitted: std::collections::HashSet<String>,
+    rename: Option<RenameTarget>,
+    rename_input: String,
+    rename_focus: bool,
 }
 
 impl ManagerApp {
@@ -239,6 +248,9 @@ impl ManagerApp {
             pending_theme: None,
             form_drafts: std::collections::HashMap::new(),
             form_submitted: std::collections::HashSet::new(),
+            rename: None,
+            rename_input: String::new(),
+            rename_focus: false,
         }
     }
 
@@ -288,6 +300,15 @@ impl ManagerApp {
             search: String::new(),
         });
         self.send(Command::RefreshModels(env.to_string()));
+    }
+
+    fn open_rename(&mut self, env: &str, id: &str, title: &str) {
+        self.rename = Some(RenameTarget {
+            env: env.to_string(),
+            id: id.to_string(),
+        });
+        self.rename_input = title.to_string();
+        self.rename_focus = true;
     }
 
     fn open_picker(&mut self, env: &str) {
@@ -468,7 +489,9 @@ impl eframe::App for ManagerApp {
         }
 
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.settings_open {
+            if self.rename.is_some() {
+                self.rename = None;
+            } else if self.settings_open {
                 self.settings_open = false;
             } else if self.model_picker.is_some() {
                 self.model_picker = None;
@@ -519,6 +542,9 @@ impl eframe::App for ManagerApp {
         }
         if let Some(env) = self.confirm_remove_env.clone() {
             self.confirm_remove_env_dialog(&ctx, &snap, &env);
+        }
+        if self.rename.is_some() {
+            self.rename_dialog(&ctx);
         }
     }
 }
@@ -906,7 +932,7 @@ impl ManagerApp {
                 // Ordre d'importance : action requise, puis en cours,
                 // puis inactives. Le tri est stable à l'intérieur de chaque groupe.
                 cards.sort_by_key(|(tracked, permissions, questions)| {
-                    card_priority(tracked, *permissions + *questions)
+                    card_sort_key(tracked, *permissions + *questions)
                 });
                 ui.horizontal_wrapped(|ui| {
                     for (tracked, permissions, questions) in cards {
@@ -981,7 +1007,7 @@ impl ManagerApp {
         child.spacing_mut().item_spacing.y = 3.0;
 
         child.add_sized(
-            [inner.width() - 30.0, 22.0],
+            [inner.width() - 62.0, 22.0],
             Label::new(
                 RichText::new(t.title())
                     .size(15.0)
@@ -1093,6 +1119,37 @@ impl ManagerApp {
             ui.label(RichText::new(left).size(10.5).color(color));
         });
 
+        // Bouton de renommage
+        let rename_rect = Rect::from_min_size(
+            pos2(rect.right() - 62.0, rect.top() + 8.0),
+            vec2(24.0, 24.0),
+        );
+        let rename = ui
+            .interact(
+                rename_rect,
+                ui.scope_id().with(("rename", t.id.as_str())),
+                Sense::click(),
+            )
+            .on_hover_text(tr!("Renommer cette session"));
+        if rename.hovered() {
+            ui.painter().circle_filled(
+                rename_rect.center(),
+                11.0,
+                pal().accent.gamma_multiply(0.18),
+            );
+        }
+        ui.painter().text(
+            rename_rect.center(),
+            Align2::CENTER_CENTER,
+            "✏",
+            FontId::proportional(12.0),
+            if rename.hovered() {
+                pal().accent
+            } else {
+                pal().faint
+            },
+        );
+
         // Bouton de fermeture du suivi
         let close_rect = Rect::from_min_size(
             pos2(rect.right() - 34.0, rect.top() + 8.0),
@@ -1123,6 +1180,8 @@ impl ManagerApp {
 
         if close.clicked() {
             self.confirm_remove = Some(t.id.clone());
+        } else if rename.clicked() {
+            self.open_rename(&t.host, &t.id, &t.title());
         } else if response.clicked() {
             if t.missing {
                 self.confirm_remove = Some(t.id.clone());
@@ -1140,7 +1199,7 @@ impl ManagerApp {
             }
         }
 
-        if hovered {
+        if hovered || close.hovered() || rename.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
     }
@@ -1252,6 +1311,19 @@ impl ManagerApp {
                             }
                             ui.add_space(6.0);
                         }
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new(tr!("✏  Renommer la session")).size(12.5),
+                                )
+                                .fill(pal().accent.gamma_multiply(0.10))
+                                .corner_radius(7),
+                            )
+                            .clicked()
+                        {
+                            self.open_rename(&d.host, &d.id, &d.title());
+                        }
+                        ui.add_space(4.0);
                         if ui
                             .add(
                                 Button::new(
@@ -3117,6 +3189,77 @@ impl ManagerApp {
     // Confirmation de fin de suivi
     // -----------------------------------------------------------------------
 
+    fn rename_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.rename.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut submit = false;
+        let mut cancel = false;
+
+        egui::Window::new(tr!("Renommer la session"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(460.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(pal().panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16))
+                    .stroke(Stroke::new(1.0, pal().border)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.label(
+                    RichText::new(tr!("Le nouveau titre est enregistré dans OpenCode."))
+                        .size(11.0)
+                        .color(pal().muted),
+                );
+                ui.add_space(6.0);
+                let response = ui.add(
+                    TextEdit::singleline(&mut self.rename_input)
+                        .hint_text(tr!("Titre de la session"))
+                        .desired_width(f32::INFINITY),
+                );
+                if self.rename_focus {
+                    response.request_focus();
+                    self.rename_focus = false;
+                }
+                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    submit = true;
+                }
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let can = !self.rename_input.trim().is_empty();
+                    if ui
+                        .add_enabled(can, primary_button(tr!("Renommer")))
+                        .clicked()
+                    {
+                        submit = true;
+                    }
+                    if ui.button(tr!("Annuler")).clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if submit {
+            let title = self.rename_input.trim().to_string();
+            if !title.is_empty() {
+                self.send(Command::RenameSession {
+                    env: target.env,
+                    id: target.id,
+                    title,
+                });
+            }
+            self.rename = None;
+        } else if !open || cancel {
+            self.rename = None;
+        }
+    }
+
     fn confirm_remove_dialog(&mut self, ctx: &egui::Context, snap: &Snapshot, id: &str) {
         let title = snap
             .tracked
@@ -3550,6 +3693,17 @@ fn card_priority(t: &Tracked, pending_permissions: usize) -> u8 {
         CardTone::Running => 1,
         CardTone::Inactive => 2,
     }
+}
+
+/// Ordre d'affichage : statut, puis dernière utilisation décroissante, puis
+/// titre. Deux sessions de même statut restent donc triées de la plus récente
+/// à la plus ancienne, y compris juste après la fin d'une exécution.
+fn card_sort_key(t: &Tracked, pending: usize) -> (u8, std::cmp::Reverse<i64>, String) {
+    (
+        card_priority(t, pending),
+        std::cmp::Reverse(t.last_activity),
+        t.title().to_lowercase(),
+    )
 }
 
 fn card_status(t: &Tracked, pending_permissions: usize) -> (Color32, &'static str, bool) {
@@ -4149,8 +4303,31 @@ mod tests {
             pending_theme: None,
             form_drafts: std::collections::HashMap::new(),
             form_submitted: std::collections::HashSet::new(),
+            rename: None,
+            rename_input: String::new(),
+            rename_focus: false,
         };
         (app, rx)
+    }
+
+    #[test]
+    fn same_priority_sorts_by_last_activity_descending() {
+        let mut older = Tracked::new("older".into(), "local".into());
+        older.last_activity = 100;
+        let mut newer = Tracked::new("newer".into(), "local".into());
+        newer.last_activity = 300;
+        let mut alpha = Tracked::new("alpha".into(), "local".into());
+        alpha.last_activity = 300;
+
+        let mut cards = [(&older, 0, 0), (&alpha, 0, 0), (&newer, 0, 0)];
+        cards.sort_by_key(|(tracked, permissions, questions)| {
+            card_sort_key(tracked, *permissions + *questions)
+        });
+        let order: Vec<&str> = cards
+            .iter()
+            .map(|(tracked, _, _)| tracked.id.as_str())
+            .collect();
+        assert_eq!(order, vec!["alpha", "newer", "older"]);
     }
 
     #[test]

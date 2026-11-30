@@ -75,6 +75,11 @@ pub enum Command {
         session_id: String,
         model: ModelRef,
     },
+    RenameSession {
+        env: String,
+        id: String,
+        title: String,
+    },
     AddEnvironment(EnvironmentConfig),
     RemoveEnvironment(String),
     ConnectEnvironment(String),
@@ -530,6 +535,33 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                             &shared,
                                             &env,
                                             &session_id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
+                                    }
+                                }
+                                Command::RenameSession { env, id, title } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api.rename_session(&id, &title).await {
+                                            Ok(_) => {
+                                                shared
+                                                    .lock()
+                                                    .unwrap()
+                                                    .set_title(&env, &id, &title);
+                                            }
+                                            Err(err) => {
+                                                set_detail_error(
+                                                    &shared,
+                                                    &env,
+                                                    &id,
+                                                    err.to_string(),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &id,
                                             crate::tr!("Environnement non connecté.").into(),
                                         );
                                     }

@@ -437,6 +437,28 @@ impl Api {
         Ok(())
     }
 
+    pub async fn rename_session(&self, session_id: &str, title: &str) -> ApiResult<Value> {
+        let resp = self
+            .client
+            .patch(format!("{}/api/session/{session_id}", self.base))
+            .basic_auth(&self.user, Some(&self.password))
+            .json(&json!({ "title": title }))
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                message: text,
+            });
+        }
+        if text.trim().is_empty() {
+            return Ok(Value::Null);
+        }
+        Ok(serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
     pub async fn set_session_model(&self, session_id: &str, model: &ModelRef) -> ApiResult<Value> {
         self.post(
             &format!("/api/session/{session_id}/model"),
@@ -543,6 +565,16 @@ mod tests {
             .await
             .expect("création de session");
         assert!(!info.id.is_empty());
+        api.rename_session(&info.id, "Renamed by integration test")
+            .await
+            .expect("renommage de la session");
+        let renamed = api
+            .get_session(&info.id)
+            .await
+            .expect("relecture de la session")
+            .expect("session renommée");
+        assert_eq!(renamed.title, "Renamed by integration test");
+
         let models = api.list_models().await.expect("liste des modèles");
         if let Some(model) = models.first() {
             api.set_session_model(&info.id, &model.model_ref())

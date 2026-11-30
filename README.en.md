@@ -38,6 +38,11 @@ a session at any time without interrupting it.
 - **Session creation**: directory chooser powered by the OpenCode API, model
   picker with the OpenCode default first.
 - **Model switching**: click the model name in a session header or side panel.
+- **Readable ordering**: action required, then running, then inactive; within
+  the same status, the most recently used session comes first (including right
+  after an execution finishes).
+- **Renaming**: rename a session from its card (✏ icon) or the side panel; the
+  title is saved in OpenCode and stays searchable.
 - **Session picker**: search by title, directory, agent or ID; include or hide
   subagents.
 - **Persistent tracking**: the tracked-session list survives restarts.
@@ -181,6 +186,13 @@ hosts in the order they were added. Session creation and the **Follow** picker
 ask for the target environment; the **New** button of a section pre-fills it.
 
 This dialog will host future options.
+
+### Rename a session
+
+Click the **✏** icon at the top right of a card, or **✏ Rename session** in the
+side panel of an open session. Type the new title and confirm with **Enter** or
+**Rename**. The title is saved in OpenCode (it also appears in the TUI) and the
+last-used ordering is unchanged.
 
 ### Answer agent questions
 
