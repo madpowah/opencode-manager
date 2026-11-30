@@ -54,6 +54,10 @@ interrompre la session.
 - **Connexion distante SSH** : gère un service OpenCode distant via un tunnel
   SSH, avec authentification par **clé privée** ou **mot de passe**. Un
   environnement peut être déconnecté ou quitté (retiré du tableau de bord).
+- **Questions de l'agent** : quand OpenCode utilise l'outil `question`, le
+  formulaire s'affiche directement dans la session (choix simple, choix
+  multiple, réponse libre) avec **Répondre** et **Refuser**. La carte passe en
+  « action requise » et la session ne reste plus bloquée sans retour visuel.
 - **Français / English** : interface bilingue avec un bouton **Paramètres**
   (d'autres options y seront ajoutées).
 - **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
@@ -189,6 +193,20 @@ d'ajout. La création d'une session et le sélecteur **Suivre** demandent
 l'environnement cible ; le bouton **Nouvelle** d'une section le préremplit.
 
 Cette fenêtre accueillera les prochaines options de l'application.
+
+### Répondre aux questions de l'agent
+
+Quand l'agent utilise l'outil `question`, un encadré ambré apparaît au-dessus
+du champ de message :
+
+- chaque question affiche son intitulé, son explication et ses options ;
+- les questions à choix multiple se cochent, les autres se sélectionnent ;
+- le champ **Autre réponse…** permet une réponse libre ;
+- **Répondre** envoie toutes les réponses, **Refuser** annule la demande pour
+  que l'agent continue sans réponse.
+
+Si la question vient d'un sous-agent, la session parente passe aussi en action
+requise ; ouvre le sous-agent depuis le panneau de droite pour y répondre.
 
 ### Changer de modèle
 

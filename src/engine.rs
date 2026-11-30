@@ -14,7 +14,9 @@ use tokio::task::JoinHandle;
 
 use crate::api::{Api, ApiError};
 use crate::config;
-use crate::model::{ModelMeta, ModelRef, PermissionReq, Tokens, context_from_messages, now_ms};
+use crate::model::{
+    ModelMeta, ModelRef, PermissionReq, QuestionForm, Tokens, context_from_messages, now_ms,
+};
 use crate::remote::EnvironmentConfig;
 use crate::state::{Detail, DetailFetch, Shared, TrackedFetch};
 
@@ -46,6 +48,17 @@ pub enum Command {
         session_id: String,
         request_id: String,
         decision: String,
+    },
+    ReplyForm {
+        env: String,
+        session_id: String,
+        form_id: String,
+        answer: Value,
+    },
+    CancelForm {
+        env: String,
+        session_id: String,
+        form_id: String,
     },
     RefreshModels(String),
     ListDir {
@@ -336,6 +349,80 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                             }
                                             Err(err) => {
                                                 set_detail_error(&shared, &env, &session_id, err.to_string())
+                                            }
+                                        }
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &session_id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
+                                    }
+                                }
+                                Command::ReplyForm {
+                                    env,
+                                    session_id,
+                                    form_id,
+                                    answer,
+                                } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api
+                                            .reply_form(&session_id, &form_id, &answer)
+                                            .await
+                                        {
+                                            Ok(_) => {
+                                                let mut sh = shared.lock().unwrap();
+                                                sh.remove_form(&session_id, &form_id);
+                                                if let Some(d) = sh.detail.as_mut()
+                                                    && d.id == session_id
+                                                    && d.host == env
+                                                {
+                                                    Arc::make_mut(d).needs_reload = true;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                set_detail_error(
+                                                    &shared,
+                                                    &env,
+                                                    &session_id,
+                                                    err.to_string(),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &session_id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
+                                    }
+                                }
+                                Command::CancelForm {
+                                    env,
+                                    session_id,
+                                    form_id,
+                                } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api.cancel_form(&session_id, &form_id).await {
+                                            Ok(_) => {
+                                                let mut sh = shared.lock().unwrap();
+                                                sh.remove_form(&session_id, &form_id);
+                                                if let Some(d) = sh.detail.as_mut()
+                                                    && d.id == session_id
+                                                    && d.host == env
+                                                {
+                                                    Arc::make_mut(d).needs_reload = true;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                set_detail_error(
+                                                    &shared,
+                                                    &env,
+                                                    &session_id,
+                                                    err.to_string(),
+                                                )
                                             }
                                         }
                                     } else {
@@ -1003,6 +1090,11 @@ async fn refresh_tracked(
         } else {
             None
         };
+        let forms = if heavy {
+            api.list_forms(&id).await.ok()
+        } else {
+            None
+        };
         (
             id,
             TrackedFetch {
@@ -1011,6 +1103,7 @@ async fn refresh_tracked(
                 children,
                 context_tokens,
                 permissions,
+                forms,
             },
         )
     }))
@@ -1067,6 +1160,7 @@ async fn load_detail(
     };
     let messages = api.messages(id, 150).await?;
     let permissions = api.permissions(id).await.unwrap_or_default();
+    let forms = api.list_forms(id).await.unwrap_or_default();
     let children = api.children(id).await.unwrap_or_default();
     let context_tokens = context_from_messages(&messages);
     let context_limit = {
@@ -1087,6 +1181,7 @@ async fn load_detail(
             children,
             context_tokens,
             context_limit,
+            forms,
         },
     );
     if let Some(detail) = sh.detail.as_mut()
@@ -1164,10 +1259,13 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, env_id: &str, event: &Value) {
     let ty = event["type"].as_str().unwrap_or_default();
     let data = &event["data"];
     let created = event["created"].as_i64().unwrap_or_else(now_ms);
-    let Some(sid) = data["sessionID"].as_str() else {
+    let Some(sid) = data["sessionID"]
+        .as_str()
+        .or_else(|| data["form"]["sessionID"].as_str())
+        .or_else(|| data["id"].as_str().filter(|_| ty.starts_with("form.")))
+    else {
         return;
     };
-
     let mut sh = shared.lock().unwrap();
     match ty {
         "session.status" => {
@@ -1242,6 +1340,16 @@ fn handle_event(shared: &Arc<Mutex<Shared>>, env_id: &str, event: &Value) {
                 if let Some(info) = &mut d.info {
                     info.title = title;
                 }
+            }
+        }
+        "form.created" => {
+            if let Some(form) = QuestionForm::from_value(&data["form"]) {
+                sh.add_form(form);
+            }
+        }
+        "form.replied" | "form.cancelled" => {
+            if let Some(form_id) = data["id"].as_str() {
+                sh.remove_form(sid, form_id);
             }
         }
         "session.deleted" => sh.mark_missing(env_id, sid),

@@ -152,7 +152,7 @@ fn probe() -> eframe::Result<()> {
     println!("suivies       : {}", sh.tracked.len());
     for t in &sh.tracked {
         println!(
-            "\n- {} [{} / {}]\n  en cours={} depuis={:?} sous-agents={}/{} contexte={}/{}",
+            "\n- {} [{} / {}]\n  en cours={} depuis={:?} sous-agents={}/{} contexte={}/{} questions={}",
             t.title(),
             t.host,
             t.id,
@@ -161,7 +161,8 @@ fn probe() -> eframe::Result<()> {
             t.subagents_running,
             t.subagents_total,
             t.context_tokens,
-            t.context_limit
+            t.context_limit,
+            sh.pending_question_count(&t.id)
         );
         if let Some(info) = &t.info {
             println!(
@@ -180,9 +181,10 @@ fn probe() -> eframe::Result<()> {
         let sh = shared.lock().unwrap();
         if let Some(detail) = &sh.detail {
             println!(
-                "\ndétail        : {} messages, {} permission(s), {} sous-agent(s), contexte={}/{}",
+                "\ndétail        : {} messages, {} permission(s), {} formulaire(s), {} sous-agent(s), contexte={}/{}",
                 detail.messages.len(),
                 detail.permissions.len(),
+                detail.forms.len(),
                 detail.children.len(),
                 detail.context_tokens,
                 detail.context_limit

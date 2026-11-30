@@ -11,7 +11,9 @@ use std::time::Duration;
 use reqwest::Client;
 use serde_json::{Value, json};
 
-use crate::model::{FsEntry, FsListing, ModelInfo, ModelRef, PermissionReq, SessionInfo, Tokens};
+use crate::model::{
+    FsEntry, FsListing, ModelInfo, ModelRef, PermissionReq, QuestionForm, SessionInfo, Tokens,
+};
 
 const DEFAULT_USER: &str = "opencode";
 
@@ -278,6 +280,48 @@ impl Api {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default())
+    }
+
+    pub async fn list_forms(&self, id: &str) -> ApiResult<Vec<QuestionForm>> {
+        let value = self.get(&format!("/api/session/{id}/form"), &[]).await?;
+        Ok(value["data"]
+            .as_array()
+            .map(|items| items.iter().filter_map(QuestionForm::from_value).collect())
+            .unwrap_or_default())
+    }
+
+    pub async fn reply_form(
+        &self,
+        session_id: &str,
+        form_id: &str,
+        answer: &Value,
+    ) -> ApiResult<Value> {
+        self.post(
+            &format!("/api/session/{session_id}/form/{form_id}/reply"),
+            Some(json!({ "answer": answer })),
+        )
+        .await
+    }
+
+    pub async fn cancel_form(&self, session_id: &str, form_id: &str) -> ApiResult<Value> {
+        let resp = self
+            .client
+            .delete(format!(
+                "{}/api/session/{session_id}/form/{form_id}",
+                self.base
+            ))
+            .basic_auth(&self.user, Some(&self.password))
+            .send()
+            .await?;
+        let status = resp.status();
+        let text = resp.text().await?;
+        if !status.is_success() {
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                message: text,
+            });
+        }
+        Ok(Value::Null)
     }
 
     pub async fn list_models(&self) -> ApiResult<Vec<ModelInfo>> {

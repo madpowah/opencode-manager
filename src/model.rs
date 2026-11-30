@@ -238,6 +238,113 @@ impl PermissionReq {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuestionKind {
+    Single,
+    Multiple,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuestionOption {
+    pub value: String,
+    pub label: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuestionField {
+    pub key: String,
+    pub title: String,
+    pub description: String,
+    pub kind: QuestionKind,
+    pub options: Vec<QuestionOption>,
+    pub custom: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct QuestionForm {
+    pub id: String,
+    pub session_id: String,
+    pub title: String,
+    pub fields: Vec<QuestionField>,
+}
+
+impl QuestionForm {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let id = v["id"].as_str()?.to_string();
+        let session_id = v["sessionID"].as_str()?.to_string();
+        let title = v["title"]
+            .as_str()
+            .unwrap_or(crate::i18n::tr("Questions"))
+            .to_string();
+        let fields = v["fields"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|field| {
+                        let key = field["key"].as_str()?.to_string();
+                        let title = field["title"]
+                            .as_str()
+                            .or_else(|| field["label"].as_str())
+                            .unwrap_or(&key)
+                            .to_string();
+                        let description = field["description"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_string();
+                        let kind = match field["type"].as_str() {
+                            Some("multiselect") | Some("multiple") | Some("checkbox") => {
+                                QuestionKind::Multiple
+                            }
+                            _ => QuestionKind::Single,
+                        };
+                        let options = field["options"]
+                            .as_array()
+                            .map(|options| {
+                                options
+                                    .iter()
+                                    .filter_map(|option| {
+                                        let value = option["value"]
+                                            .as_str()
+                                            .or_else(|| option["label"].as_str())?
+                                            .to_string();
+                                        Some(QuestionOption {
+                                            label: option["label"]
+                                                .as_str()
+                                                .unwrap_or(&value)
+                                                .to_string(),
+                                            description: option["description"]
+                                                .as_str()
+                                                .unwrap_or_default()
+                                                .to_string(),
+                                            value,
+                                        })
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default();
+                        Some(QuestionField {
+                            key,
+                            title,
+                            description,
+                            kind,
+                            options,
+                            custom: field["custom"].as_bool().unwrap_or(true),
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(Self {
+            id,
+            session_id,
+            title,
+            fields,
+        })
+    }
+}
+
 /// Calcule l'occupation du contexte à partir du dernier message assistant.
 pub fn context_from_messages(messages: &[Value]) -> u64 {
     messages
@@ -345,6 +452,44 @@ mod tests {
             json!({"type": "assistant"}),
         ];
         assert_eq!(context_from_messages(&messages), 105);
+    }
+
+    #[test]
+    fn parses_question_form() {
+        let value = json!({
+            "id": "frm_1",
+            "sessionID": "ses_1",
+            "title": "Questions",
+            "metadata": {"kind": "question"},
+            "fields": [
+                {
+                    "key": "q0",
+                    "title": "Couleurs",
+                    "description": "Choisis une ou plusieurs couleurs.",
+                    "type": "multiselect",
+                    "options": [
+                        {"value": "Rouge", "label": "Rouge", "description": "rouge"},
+                        {"value": "Bleu", "label": "Bleu", "description": "bleu"}
+                    ],
+                    "custom": true
+                },
+                {
+                    "key": "q1",
+                    "title": "Taille",
+                    "type": "string",
+                    "options": [{"value": "Grand", "label": "Grand", "description": ""}]
+                }
+            ]
+        });
+        let form = QuestionForm::from_value(&value).expect("form");
+        assert_eq!(form.id, "frm_1");
+        assert_eq!(form.session_id, "ses_1");
+        assert_eq!(form.fields.len(), 2);
+        assert_eq!(form.fields[0].kind, QuestionKind::Multiple);
+        assert!(form.fields[0].custom);
+        assert_eq!(form.fields[0].options[1].label, "Bleu");
+        assert_eq!(form.fields[1].kind, QuestionKind::Single);
+        assert!(form.fields[1].custom);
     }
 
     #[test]

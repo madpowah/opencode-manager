@@ -15,8 +15,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::engine::Command;
 use crate::i18n::Language;
 use crate::model::{
-    ModelInfo, ModelRef, PermissionReq, SessionInfo, compact_json, format_ago, format_duration,
-    format_tokens, now_ms, truncate_chars,
+    ModelInfo, ModelRef, PermissionReq, QuestionField, QuestionForm, QuestionKind, SessionInfo,
+    compact_json, format_ago, format_duration, format_tokens, now_ms, truncate_chars,
 };
 use crate::remote::{EnvironmentConfig, RemoteAuth, RemoteConfig};
 use crate::state::{Detail, Shared, Tracked};
@@ -50,6 +50,7 @@ struct EnvSnapshot {
     tracked: Vec<Tracked>,
     active: std::collections::HashSet<String>,
     pending_permissions: std::collections::HashMap<String, usize>,
+    pending_questions: std::collections::HashMap<String, usize>,
     running_count: usize,
     waiting_count: usize,
     inactive_count: usize,
@@ -84,6 +85,7 @@ struct Snapshot {
     available_themes: Vec<String>,
     total_running: usize,
     total_waiting: usize,
+    total_questions: usize,
     total_tracked: usize,
     connected_envs: usize,
 }
@@ -113,6 +115,53 @@ struct ModelPicker {
     search: String,
 }
 
+#[derive(Default, Clone)]
+struct FormDraft {
+    selected: std::collections::HashMap<String, String>,
+    multi: std::collections::HashMap<String, std::collections::HashSet<String>>,
+    custom: std::collections::HashMap<String, String>,
+}
+
+impl FormDraft {
+    fn answer_for(&self, form: &QuestionForm) -> Option<serde_json::Value> {
+        let mut answers = serde_json::Map::new();
+        for field in &form.fields {
+            let custom = self
+                .custom
+                .get(&field.key)
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty());
+            match field.kind {
+                QuestionKind::Multiple => {
+                    let mut values: Vec<String> = self
+                        .multi
+                        .get(&field.key)
+                        .map(|set| set.iter().cloned().collect())
+                        .unwrap_or_default();
+                    values.sort();
+                    if let Some(custom) = custom {
+                        values.push(custom);
+                    }
+                    if values.is_empty() {
+                        return None;
+                    }
+                    answers.insert(
+                        field.key.clone(),
+                        serde_json::Value::Array(
+                            values.into_iter().map(serde_json::Value::String).collect(),
+                        ),
+                    );
+                }
+                QuestionKind::Single => {
+                    let value = custom.or_else(|| self.selected.get(&field.key).cloned())?;
+                    answers.insert(field.key.clone(), serde_json::Value::String(value));
+                }
+            }
+        }
+        Some(serde_json::Value::Object(answers))
+    }
+}
+
 pub struct ManagerApp {
     shared: Arc<Mutex<Shared>>,
     tx: UnboundedSender<Command>,
@@ -139,6 +188,8 @@ pub struct ManagerApp {
     settings_remote: RemoteConfig,
     available_themes: Vec<String>,
     pending_theme: Option<Option<String>>,
+    form_drafts: std::collections::HashMap<String, FormDraft>,
+    form_submitted: std::collections::HashSet<String>,
 }
 
 impl ManagerApp {
@@ -186,6 +237,8 @@ impl ManagerApp {
             settings_remote: RemoteConfig::default(),
             available_themes: crate::theme::available_themes(),
             pending_theme: None,
+            form_drafts: std::collections::HashMap::new(),
+            form_submitted: std::collections::HashSet::new(),
         }
     }
 
@@ -258,6 +311,7 @@ impl ManagerApp {
         let mut environments = Vec::with_capacity(sh.environments.len());
         let mut total_running = 0;
         let mut total_waiting = 0;
+        let mut total_questions = 0;
         let mut total_tracked = 0;
         let mut connected_envs = 0;
         for env in &sh.environments {
@@ -279,17 +333,33 @@ impl ManagerApp {
                     (count > 0).then(|| (tracked.id.clone(), count))
                 })
                 .collect();
+            let pending_questions: std::collections::HashMap<String, usize> = tracked
+                .iter()
+                .filter_map(|tracked| {
+                    let count = sh.pending_question_count(&tracked.id);
+                    (count > 0).then(|| (tracked.id.clone(), count))
+                })
+                .collect();
             let waiting_count = tracked
                 .iter()
-                .filter(|t| !t.missing && pending_permissions.get(&t.id).copied().unwrap_or(0) > 0)
+                .filter(|t| {
+                    !t.missing
+                        && (pending_permissions.get(&t.id).copied().unwrap_or(0) > 0
+                            || pending_questions.get(&t.id).copied().unwrap_or(0) > 0)
+                })
                 .count();
             let running_count = tracked
                 .iter()
-                .filter(|t| t.running && pending_permissions.get(&t.id).copied().unwrap_or(0) == 0)
+                .filter(|t| {
+                    t.running
+                        && pending_permissions.get(&t.id).copied().unwrap_or(0) == 0
+                        && pending_questions.get(&t.id).copied().unwrap_or(0) == 0
+                })
                 .count();
             let inactive_count = tracked.len().saturating_sub(waiting_count + running_count);
             total_running += running_count;
             total_waiting += waiting_count;
+            total_questions += pending_questions.values().sum::<usize>();
             total_tracked += tracked.len();
 
             environments.push(EnvSnapshot {
@@ -306,6 +376,7 @@ impl ManagerApp {
                 tracked,
                 active: env.active.clone(),
                 pending_permissions,
+                pending_questions,
                 running_count,
                 waiting_count,
                 inactive_count,
@@ -354,6 +425,7 @@ impl ManagerApp {
             },
             total_running,
             total_waiting,
+            total_questions,
             total_tracked,
             connected_envs,
         }
@@ -501,6 +573,13 @@ impl ManagerApp {
                         pill(
                             ui,
                             &tr!("{} en attente", snap.total_waiting),
+                            pal().amber,
+                        );
+                    }
+                    if snap.total_questions > 0 {
+                        pill(
+                            ui,
+                            &tr!("{} question(s)", snap.total_questions),
                             pal().amber,
                         );
                     }
@@ -676,6 +755,10 @@ impl ManagerApp {
                     if env.waiting_count > 0 {
                         pill(ui, &tr!("{} en attente", env.waiting_count), pal().amber);
                     }
+                    let questions: usize = env.pending_questions.values().sum();
+                    if questions > 0 {
+                        pill(ui, &tr!("{} question(s)", questions), pal().amber);
+                    }
                     if env.running_count > 0 {
                         pill(ui, &tr!("{} en cours", env.running_count), pal().green);
                     }
@@ -806,7 +889,7 @@ impl ManagerApp {
                     (avail - spacing * (cols as f32 - 1.0)) / cols as f32
                 };
                 ui.spacing_mut().item_spacing = vec2(spacing, spacing);
-                let mut cards: Vec<(&Tracked, usize)> = env
+                let mut cards: Vec<(&Tracked, usize, usize)> = env
                     .tracked
                     .iter()
                     .map(|tracked| {
@@ -815,15 +898,19 @@ impl ManagerApp {
                             .get(&tracked.id)
                             .copied()
                             .unwrap_or(0);
-                        (tracked, permissions)
+                        let questions =
+                            env.pending_questions.get(&tracked.id).copied().unwrap_or(0);
+                        (tracked, permissions, questions)
                     })
                     .collect();
                 // Ordre d'importance : action requise, puis en cours,
                 // puis inactives. Le tri est stable à l'intérieur de chaque groupe.
-                cards.sort_by_key(|(tracked, permissions)| card_priority(tracked, *permissions));
+                cards.sort_by_key(|(tracked, permissions, questions)| {
+                    card_priority(tracked, *permissions + *questions)
+                });
                 ui.horizontal_wrapped(|ui| {
-                    for (tracked, permissions) in cards {
-                        self.session_card(ui, tracked, width, snap.now, permissions);
+                    for (tracked, permissions, questions) in cards {
+                        self.session_card(ui, tracked, width, snap.now, permissions, questions);
                     }
                 });
             });
@@ -836,10 +923,12 @@ impl ManagerApp {
         width: f32,
         now: i64,
         pending_permissions: usize,
+        pending_questions: usize,
     ) {
         let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
         let hovered = response.hovered();
-        let tone = card_tone(t, pending_permissions);
+        let actions = pending_permissions + pending_questions;
+        let tone = card_tone(t, actions);
         let tone_color = match tone {
             CardTone::Waiting => pal().amber,
             CardTone::Running => pal().green,
@@ -921,11 +1010,14 @@ impl ManagerApp {
 
         child.add_space(9.0);
         child.horizontal(|ui| {
-            let (color, label, blink) = card_status(t, pending_permissions);
+            let (color, label, blink) = card_status(t, actions);
             status_dot(ui, color, blink);
             pill(ui, label, color);
             if pending_permissions > 0 {
                 pill(ui, &tr!("{} PERM.", pending_permissions), pal().amber);
+            }
+            if pending_questions > 0 {
+                pill(ui, &tr!("{} QUESTION(S)", pending_questions), pal().amber);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let right = if t.running {
@@ -1064,16 +1156,26 @@ impl ManagerApp {
             .filter(|d| d.id == id && d.host == env)
             .unwrap_or_else(|| Arc::new(Detail::new(env.to_string(), id.to_string())));
 
-        let effective_waiting = self
-            .shared
-            .lock()
-            .unwrap()
-            .pending_permission_count(&detail.id);
-        let child_waiting = effective_waiting.saturating_sub(detail.permissions.len());
+        let (permissions, questions) = {
+            let shared = self.shared.lock().unwrap();
+            (
+                shared.pending_permission_count(&detail.id),
+                shared.pending_question_count(&detail.id),
+            )
+        };
+        let child_waiting = permissions.saturating_sub(detail.permissions.len());
+        let child_questions = questions.saturating_sub(detail.forms.len());
+        let effective_waiting = permissions + questions;
         let connected = snap.env(env).is_some_and(|e| e.connected);
 
-        self.detail_side_panel(root, &detail, snap.now, connected, effective_waiting);
-        self.composer(root, &detail, snap.now, child_waiting);
+        // Nettoie les brouillons des formulaires déjà répondus ou annulés.
+        let form_ids: std::collections::HashSet<String> =
+            detail.forms.iter().map(|form| form.id.clone()).collect();
+        self.form_drafts.retain(|id, _| form_ids.contains(id));
+        self.form_submitted.retain(|id| form_ids.contains(id));
+
+        self.detail_side_panel(root, &detail, snap.now, connected, permissions, questions);
+        self.composer(root, &detail, snap.now, child_waiting, child_questions);
         self.detail_chat(root, &detail, snap.now, effective_waiting);
     }
 
@@ -1083,8 +1185,10 @@ impl ManagerApp {
         d: &Detail,
         now: i64,
         connected: bool,
-        effective_waiting: usize,
+        permissions: usize,
+        questions: usize,
     ) {
+        let effective_waiting = permissions + questions;
         egui::Panel::right("detail_side")
             .resizable(false)
             .exact_size(292.0)
@@ -1312,18 +1416,33 @@ impl ManagerApp {
                             }
                         }
 
-                        if effective_waiting > 0 {
+                        if permissions > 0 {
                             ui.add_space(12.0);
                             let own = d.permissions.len();
-                            let extra = effective_waiting.saturating_sub(own);
+                            let extra = permissions.saturating_sub(own);
                             let text = if extra > 0 {
                                 tr!(
                                     "! {} permission(s) en attente (dont {} via sous-agent)",
-                                    effective_waiting,
+                                    permissions,
                                     extra
                                 )
                             } else {
-                                tr!("! {} permission(s) en attente", effective_waiting)
+                                tr!("! {} permission(s) en attente", permissions)
+                            };
+                            ui.label(RichText::new(text).size(11.5).color(pal().amber));
+                        }
+                        if questions > 0 {
+                            ui.add_space(6.0);
+                            let own = d.forms.len();
+                            let extra = questions.saturating_sub(own);
+                            let text = if extra > 0 {
+                                tr!(
+                                    "! {} question(s) en attente (dont {} via sous-agent)",
+                                    questions,
+                                    extra
+                                )
+                            } else {
+                                tr!("! {} question(s) en attente", questions)
                             };
                             ui.label(RichText::new(text).size(11.5).color(pal().amber));
                         }
@@ -1489,7 +1608,242 @@ impl ManagerApp {
             });
     }
 
-    fn composer(&mut self, root: &mut Ui, d: &Detail, _now: i64, child_waiting: usize) {
+    fn question_forms(&mut self, ui: &mut Ui, d: &Detail) {
+        for form in &d.forms {
+            self.question_form(ui, d, form);
+            ui.add_space(6.0);
+        }
+    }
+
+    fn question_form(&mut self, ui: &mut Ui, d: &Detail, form: &QuestionForm) {
+        let submitted = self.form_submitted.contains(&form.id);
+        let mut submit = false;
+        let mut cancel = false;
+        let accent = pal().amber;
+
+        Frame::new()
+            .fill(accent.gamma_multiply(0.07))
+            .corner_radius(CornerRadius::same(9))
+            .inner_margin(Margin::symmetric(12, 9))
+            .stroke(Stroke::new(1.2, accent.gamma_multiply(0.55)))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("?").size(14.0).strong().color(accent));
+                    ui.label(
+                        RichText::new(tr!("Question de l'agent"))
+                            .size(12.5)
+                            .strong()
+                            .color(accent),
+                    );
+                    ui.label(RichText::new(&form.title).size(10.5).color(pal().muted));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(ui, tr!("QUESTION"), accent);
+                    });
+                });
+                ui.label(
+                    RichText::new(tr!("L'agent attend ta réponse avant de continuer."))
+                        .size(10.5)
+                        .color(pal().muted),
+                );
+
+                for field in &form.fields {
+                    self.question_field(ui, form, field, submitted);
+                }
+
+                let answer = self
+                    .form_drafts
+                    .get(&form.id)
+                    .and_then(|draft| draft.answer_for(form));
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    if submitted {
+                        ui.label(
+                            RichText::new(tr!("Réponse envoyée, en attente de l'agent…"))
+                                .size(11.0)
+                                .color(pal().muted),
+                        );
+                        if answer.is_some()
+                            && ui
+                                .add(Button::new(RichText::new(tr!("Renvoyer")).size(11.0)))
+                                .clicked()
+                        {
+                            submit = true;
+                        }
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new(tr!("Refuser")).size(11.0).color(pal().red),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    } else {
+                        let can_answer = answer.is_some();
+                        if ui
+                            .add_enabled(can_answer, primary_button(tr!("Répondre")))
+                            .on_hover_text(tr!("Toutes les questions doivent avoir une réponse"))
+                            .clicked()
+                        {
+                            submit = true;
+                        }
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new(tr!("Refuser")).size(12.0).color(pal().red),
+                                )
+                                .fill(pal().red.gamma_multiply(0.08))
+                                .corner_radius(7),
+                            )
+                            .on_hover_text(tr!(
+                                "Annuler la demande : l'agent continuera sans réponse"
+                            ))
+                            .clicked()
+                        {
+                            cancel = true;
+                        }
+                    }
+                });
+            });
+
+        if submit
+            && let Some(answer) = self
+                .form_drafts
+                .get(&form.id)
+                .and_then(|draft| draft.answer_for(form))
+        {
+            self.send(Command::ReplyForm {
+                env: d.host.clone(),
+                session_id: form.session_id.clone(),
+                form_id: form.id.clone(),
+                answer,
+            });
+            self.form_submitted.insert(form.id.clone());
+        }
+        if cancel {
+            self.send(Command::CancelForm {
+                env: d.host.clone(),
+                session_id: form.session_id.clone(),
+                form_id: form.id.clone(),
+            });
+            self.form_submitted.insert(form.id.clone());
+        }
+    }
+
+    fn question_field(
+        &mut self,
+        ui: &mut Ui,
+        form: &QuestionForm,
+        field: &QuestionField,
+        disabled: bool,
+    ) {
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(&field.title)
+                .size(12.0)
+                .strong()
+                .color(pal().text),
+        );
+        if !field.description.trim().is_empty() {
+            ui.add(
+                Label::new(
+                    RichText::new(&field.description)
+                        .size(11.0)
+                        .color(pal().muted),
+                )
+                .wrap_mode(TextWrapMode::Wrap),
+            );
+        }
+
+        let draft = self.form_drafts.entry(form.id.clone()).or_default();
+        match field.kind {
+            QuestionKind::Single => {
+                for option in &field.options {
+                    let selected = draft
+                        .selected
+                        .get(&field.key)
+                        .is_some_and(|value| value == &option.value);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !disabled,
+                                egui::Button::selectable(selected, &option.label),
+                            )
+                            .clicked()
+                        {
+                            draft
+                                .selected
+                                .insert(field.key.clone(), option.value.clone());
+                        }
+                        if !option.description.trim().is_empty() {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&option.description)
+                                        .size(10.0)
+                                        .color(pal().faint),
+                                )
+                                .wrap_mode(TextWrapMode::Wrap),
+                            );
+                        }
+                    });
+                }
+            }
+            QuestionKind::Multiple => {
+                let set = draft.multi.entry(field.key.clone()).or_default();
+                for option in &field.options {
+                    let mut checked = set.contains(&option.value);
+                    ui.horizontal(|ui| {
+                        if ui
+                            .add_enabled(
+                                !disabled,
+                                egui::Checkbox::new(&mut checked, &option.label),
+                            )
+                            .changed()
+                        {
+                            if checked {
+                                set.insert(option.value.clone());
+                            } else {
+                                set.remove(&option.value);
+                            }
+                        }
+                        if !option.description.trim().is_empty() {
+                            ui.add(
+                                Label::new(
+                                    RichText::new(&option.description)
+                                        .size(10.0)
+                                        .color(pal().faint),
+                                )
+                                .wrap_mode(TextWrapMode::Wrap),
+                            );
+                        }
+                    });
+                }
+            }
+        }
+
+        if field.custom {
+            ui.add_space(2.0);
+            let custom = draft.custom.entry(field.key.clone()).or_default();
+            ui.add_enabled(
+                !disabled,
+                TextEdit::singleline(custom)
+                    .hint_text(tr!("Autre réponse…"))
+                    .desired_width(ui.available_width().min(520.0)),
+            );
+        }
+    }
+
+    fn composer(
+        &mut self,
+        root: &mut Ui,
+        d: &Detail,
+        _now: i64,
+        child_waiting: usize,
+        child_questions: usize,
+    ) {
         egui::Panel::bottom("composer")
             .frame(
                 Frame::new()
@@ -1513,6 +1867,34 @@ impl ManagerApp {
                                 .size(11.5)
                                 .color(pal().amber),
                             );
+                        });
+                    ui.add_space(6.0);
+                }
+                if child_questions > 0 {
+                    Frame::new()
+                        .fill(pal().amber.gamma_multiply(0.08))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .stroke(Stroke::new(1.0, pal().amber.gamma_multiply(0.4)))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(tr!(
+                                    "! {} question(s) en attente dans un sous-agent. Ouvre-le depuis le panneau de droite pour répondre.",
+                                    child_questions
+                                ))
+                                .size(11.5)
+                                .color(pal().amber),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+
+                if !d.forms.is_empty() {
+                    ScrollArea::vertical()
+                        .id_salt("forms_scroll")
+                        .max_height(360.0)
+                        .show(ui, |ui| {
+                            self.question_forms(ui, d);
                         });
                     ui.add_space(6.0);
                 }
@@ -3735,6 +4117,133 @@ mod tests {
             .map(|(tracked, _)| tracked.id.as_str())
             .collect();
         assert_eq!(order, vec!["waiting", "running", "retry", "inactive"]);
+    }
+
+    fn test_app() -> (ManagerApp, tokio::sync::mpsc::UnboundedReceiver<Command>) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let app = ManagerApp {
+            shared: Arc::new(Mutex::new(Shared::default())),
+            tx,
+            view: View::Dashboard,
+            picker_open: false,
+            picker_search: String::new(),
+            picker_show_all: false,
+            picker_env: "local".into(),
+            input: String::new(),
+            focus_input: false,
+            confirm_remove: None,
+            confirm_remove_env: None,
+            markdown_cache: CommonMarkCache::default(),
+            create_open: false,
+            create_env: "local".into(),
+            create_dir: String::new(),
+            create_model: None,
+            dir_picker_open: false,
+            dir_path: String::new(),
+            dir_show_hidden: false,
+            model_picker: None,
+            settings_open: false,
+            settings_name: String::new(),
+            settings_remote: RemoteConfig::default(),
+            available_themes: Vec::new(),
+            pending_theme: None,
+            form_drafts: std::collections::HashMap::new(),
+            form_submitted: std::collections::HashSet::new(),
+        };
+        (app, rx)
+    }
+
+    #[test]
+    fn renders_question_form_without_panic() {
+        let (mut app, _rx) = test_app();
+        let detail = Detail::new("local".into(), "ses_1".into());
+        let form = QuestionForm {
+            id: "frm_1".into(),
+            session_id: "ses_1".into(),
+            title: "Questions".into(),
+            fields: vec![
+                QuestionField {
+                    key: "q0".into(),
+                    title: "Couleurs".into(),
+                    description: "Choisis une ou plusieurs couleurs.".into(),
+                    kind: QuestionKind::Multiple,
+                    options: vec![crate::model::QuestionOption {
+                        value: "Rouge".into(),
+                        label: "Rouge".into(),
+                        description: "rouge".into(),
+                    }],
+                    custom: true,
+                },
+                QuestionField {
+                    key: "q1".into(),
+                    title: "Taille".into(),
+                    description: String::new(),
+                    kind: QuestionKind::Single,
+                    options: vec![crate::model::QuestionOption {
+                        value: "Grand".into(),
+                        label: "Grand".into(),
+                        description: String::new(),
+                    }],
+                    custom: true,
+                },
+            ],
+        };
+        egui::__run_test_ui(|ui| {
+            app.question_form(ui, &detail, &form);
+        });
+        assert!(app.form_drafts.contains_key("frm_1"));
+    }
+
+    #[test]
+    fn form_draft_builds_answers() {
+        let form = QuestionForm {
+            id: "frm_1".into(),
+            session_id: "ses_1".into(),
+            title: "Questions".into(),
+            fields: vec![
+                QuestionField {
+                    key: "q0".into(),
+                    title: "Couleurs".into(),
+                    description: String::new(),
+                    kind: QuestionKind::Multiple,
+                    options: vec![],
+                    custom: true,
+                },
+                QuestionField {
+                    key: "q1".into(),
+                    title: "Taille".into(),
+                    description: String::new(),
+                    kind: QuestionKind::Single,
+                    options: vec![],
+                    custom: true,
+                },
+            ],
+        };
+        let mut draft = FormDraft::default();
+        assert!(draft.answer_for(&form).is_none());
+
+        draft
+            .multi
+            .entry("q0".into())
+            .or_default()
+            .insert("Bleu".into());
+        draft
+            .multi
+            .entry("q0".into())
+            .or_default()
+            .insert("Rouge".into());
+        draft.custom.insert("q0".into(), "  Violet  ".into());
+        draft.selected.insert("q1".into(), "Grand".into());
+
+        let answer = draft.answer_for(&form).expect("answer");
+        assert_eq!(answer["q0"], serde_json::json!(["Bleu", "Rouge", "Violet"]));
+        assert_eq!(answer["q1"], serde_json::json!("Grand"));
+
+        draft.custom.insert("q1".into(), "Moyen".into());
+        assert_eq!(
+            draft.answer_for(&form).expect("answer")["q1"],
+            serde_json::json!("Moyen")
+        );
     }
 
     #[test]

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::i18n::Language;
 use crate::model::{
-    FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, SessionInfo,
+    FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, QuestionForm, SessionInfo,
 };
 use crate::remote::EnvironmentConfig;
 
@@ -56,6 +56,7 @@ pub struct Detail {
     pub info: Option<SessionInfo>,
     pub messages: Vec<Value>,
     pub permissions: Vec<PermissionReq>,
+    pub forms: Vec<QuestionForm>,
     pub children: Vec<(SessionInfo, bool)>,
     pub streaming: String,
     pub streaming_reasoning: String,
@@ -80,6 +81,7 @@ impl Detail {
             info: None,
             messages: Vec::new(),
             permissions: Vec::new(),
+            forms: Vec::new(),
             children: Vec::new(),
             streaming: String::new(),
             streaming_reasoning: String::new(),
@@ -153,6 +155,7 @@ pub struct Shared {
     pub model_meta: HashMap<String, ModelMeta>,
     pub parents: HashMap<String, String>,
     pub pending_permissions: HashMap<String, Vec<PermissionReq>>,
+    pub pending_forms: HashMap<String, Vec<QuestionForm>>,
     pub detail: Option<Arc<Detail>>,
     pub now: i64,
     pub last_sync: i64,
@@ -173,6 +176,7 @@ pub struct TrackedFetch {
     pub children: Vec<SessionInfo>,
     pub context_tokens: Option<u64>,
     pub permissions: Option<Vec<PermissionReq>>,
+    pub forms: Option<Vec<QuestionForm>>,
 }
 
 pub struct DetailFetch {
@@ -182,6 +186,7 @@ pub struct DetailFetch {
     pub children: Vec<SessionInfo>,
     pub context_tokens: u64,
     pub context_limit: u64,
+    pub forms: Vec<QuestionForm>,
 }
 
 impl Shared {
@@ -310,6 +315,7 @@ impl Shared {
     pub fn remove_tracked(&mut self, id: &str) {
         self.tracked.retain(|t| t.id != id);
         self.pending_permissions.remove(id);
+        self.pending_forms.remove(id);
         self.last_sessions.retain(|_, session| session != id);
         if self.detail.as_ref().is_some_and(|d| d.id == id) {
             self.detail = None;
@@ -352,6 +358,13 @@ impl Shared {
             } else {
                 self.pending_permissions
                     .insert(id.to_string(), permissions.clone());
+            }
+        }
+        if let Some(forms) = &fetch.forms {
+            if forms.is_empty() {
+                self.pending_forms.remove(id);
+            } else {
+                self.pending_forms.insert(id.to_string(), forms.clone());
             }
         }
 
@@ -455,6 +468,7 @@ impl Shared {
             detail.info = fetch.info;
             detail.messages = fetch.messages;
             detail.permissions = fetch.permissions;
+            detail.forms = fetch.forms;
             detail.children = children;
             detail.loading = false;
             detail.needs_reload = false;
@@ -481,6 +495,7 @@ impl Shared {
             t.missing = true;
             t.running = false;
         }
+        self.pending_forms.remove(id);
         if let Some(d) = self.detail.as_mut()
             && d.id == id
             && d.host == env_id
@@ -578,6 +593,52 @@ impl Shared {
             .sum()
     }
 
+    pub fn add_form(&mut self, form: QuestionForm) {
+        let session_id = form.session_id.clone();
+        let list = self.pending_forms.entry(session_id.clone()).or_default();
+        if !list.iter().any(|item| item.id == form.id) {
+            list.push(form.clone());
+        }
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == session_id
+            && !detail.forms.iter().any(|item| item.id == form.id)
+        {
+            Arc::make_mut(detail).forms.push(form);
+        }
+    }
+
+    pub fn remove_form(&mut self, session_id: &str, form_id: &str) {
+        let empty = if let Some(list) = self.pending_forms.get_mut(session_id) {
+            list.retain(|form| form.id != form_id);
+            list.is_empty()
+        } else {
+            false
+        };
+        if empty {
+            self.pending_forms.remove(session_id);
+        }
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == session_id
+        {
+            Arc::make_mut(detail)
+                .forms
+                .retain(|form| form.id != form_id);
+        }
+    }
+
+    /// Nombre de formulaires/questions en attente pour une session et ses
+    /// sous-agents connus.
+    pub fn pending_question_count(&self, id: &str) -> usize {
+        self.pending_forms
+            .iter()
+            .filter(|(session_id, forms)| {
+                !forms.is_empty()
+                    && (session_id.as_str() == id || self.is_descendant(session_id, id))
+            })
+            .map(|(_, forms)| forms.len())
+            .sum()
+    }
+
     pub fn refresh_detail_active(&mut self, env_id: &str) {
         let Some(detail) = self.detail.as_ref() else {
             return;
@@ -654,6 +715,27 @@ mod tests {
         assert!(shared.is_descendant("grandchild", "parent"));
         assert!(!shared.is_descendant("parent", "child"));
         assert!(!shared.is_descendant("parent", "parent"));
+    }
+
+    #[test]
+    fn pending_questions_are_aggregated_and_removed() {
+        let mut shared = Shared::default();
+        shared.parents.insert("child".into(), "parent".into());
+        let form = |id: &str, session: &str| QuestionForm {
+            id: id.into(),
+            session_id: session.into(),
+            title: "Questions".into(),
+            fields: Vec::new(),
+        };
+        shared.add_form(form("frm_p", "parent"));
+        shared.add_form(form("frm_c", "child"));
+
+        assert_eq!(shared.pending_question_count("parent"), 2);
+        assert_eq!(shared.pending_question_count("child"), 1);
+
+        shared.remove_form("child", "frm_c");
+        assert_eq!(shared.pending_question_count("parent"), 1);
+        assert_eq!(shared.pending_question_count("child"), 0);
     }
 
     #[test]

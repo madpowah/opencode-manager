@@ -49,6 +49,10 @@ a session at any time without interrupting it.
 - **Remote SSH connection**: manage a remote OpenCode service through an SSH
   tunnel, with **private key** or **password** authentication. An environment
   can be disconnected or left (removed from the dashboard).
+- **Agent questions**: when OpenCode uses the `question` tool, the form appears
+  directly in the session (single choice, multiple choice, free answer) with
+  **Answer** and **Decline**. The card turns "action required" so the session
+  is no longer blocked without feedback.
 - **French / English UI**: language switch in the **Settings** dialog, with
   more options to come.
 - **Diagnostic mode**: `--probe` prints connection and API status without
@@ -177,6 +181,20 @@ hosts in the order they were added. Session creation and the **Follow** picker
 ask for the target environment; the **New** button of a section pre-fills it.
 
 This dialog will host future options.
+
+### Answer agent questions
+
+When the agent uses the `question` tool, an amber panel appears above the
+message box:
+
+- each question shows its title, explanation and options;
+- multiple-choice questions use checkboxes, single-choice ones use selection;
+- the **Other answer…** field accepts a free-form answer;
+- **Answer** submits all answers, **Decline** cancels the request so the agent
+  continues without an answer.
+
+If the question comes from a subagent, the parent session also shows as action
+required; open the subagent from the right panel to answer it.
 
 ### Change model
 
