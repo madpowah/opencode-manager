@@ -2,7 +2,8 @@
 name = "opencode-manager"
 version = "0.7.0"
 edition = "2024"
-description = "Tableau de bord desktop pour suivre et piloter plusieurs sessions OpenCode"
+description = "Desktop dashboard to monitor and drive multiple OpenCode sessions, local or remote over SSH"
+repository = "https://github.com/madpowah/opencode-manager"
 license = "MIT"
 
 [dependencies]

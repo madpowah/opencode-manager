@@ -1,414 +1,390 @@
 # OpenCode Manager
 
-[English](README.en.md) · **Français**
+**English** · [Français](README.fr.md)
 
-Un tableau de bord desktop **100 % Rust** (egui/eframe) pour suivre et piloter
-plusieurs sessions OpenCode en même temps.
+A **100% Rust** desktop dashboard (egui/eframe) to monitor and drive multiple
+OpenCode sessions at the same time.
 
-Chaque session suivie apparaît dans une tuile avec son état en direct, ses
-sous-agents, son temps d'exécution et l'occupation de sa fenêtre de contexte.
-Un clic ouvre la session en grand pour lire l'historique, le flux en direct et
-envoyer de nouveaux messages. Le suivi peut être fermé à tout moment sans
-interrompre la session.
+Each tracked session appears as a card with its live status, subagents, running
+time and context-window usage. Click a card to open the session full-size,
+read its history and live stream, and send new messages. You can stop following
+a session at any time without interrupting it.
 
-## Fonctionnalités
+## Features
 
-- **Tableau de bord multi-sessions** : grille responsive de cartes.
-- **État temps réel** : en cours / inactive / échec / interrompue / nouvelle
-  tentative, avec la durée d'exécution en cours.
-- **Code couleur des cartes** : ambre = action utilisateur requise, vert = en
-  cours, gris = inactive (bordure, fond teinté et bandeau latéral).
-- **Tri par urgence** : les sessions en attente d'une action passent en
-  premier, puis celles en cours, puis les inactives.
-- **Action requise par un sous-agent** : la session parente remonte aussi en
-  ambre ; le sous-agent concerné est cliquable dans le panneau latéral pour
-  ouvrir sa session et répondre à la permission.
-- **Sous-agents** : nombre de sous-agents actifs et total, avec prise en
-  compte des sous-agents imbriqués lorsque leur hiérarchie est visible dans le
-  catalogue récent.
-- **Contexte** : tokens utilisés / limite du modèle, avec une jauge colorée.
-- **Vue détaillée** : historique des messages, appels d'outils repliables,
-  raisonnement replié, streaming de la réponse en direct.
-- **Rendu Markdown complet** : titres, listes, cases à cocher, tableaux,
-  citations, liens, images, blocs de code colorés (syntaxe) et alertes GFM.
-- **Thème du vrai CLI OpenCode** : l'app lit `cli.json` et applique le thème
-  sélectionné par défaut. Un sélecteur dans **Paramètres** permet de choisir
-  parmi les 34 thèmes intégrés et les thèmes custom, ou de revenir au thème
-  OpenCode. Application immédiate.
-- **Interaction** : envoi de prompt, interruption de l'exécution, réponse aux
-  demandes de permission (`une fois`, `toujours`, `refuser`).
-- **Création de session** : choix de l'**environnement**, du répertoire via un
-  navigateur de dossiers intégré (API OpenCode) et du modèle avec le défaut
-  OpenCode en premier.
-- **Changement de modèle** : clic sur le nom du modèle dans l'en-tête ou le
-  panneau latéral d'une session.
-- **Tri lisible** : action requise, puis en cours, puis inactives ; à statut
-  égal, la session la plus récemment utilisée passe en premier (y compris
-  juste après la fin d'une exécution).
-- **Renommage** : renomme une session depuis sa carte (icône ✏) ou le panneau
-  latéral ; le titre est enregistré dans OpenCode et reste recherchable.
-- **Sélecteur de sessions** : recherche par titre, dossier, agent ou ID,
-  filtre pour inclure ou masquer les sous-agents.
-- **Suivi persistant** : la liste des sessions suivies est conservée entre deux
-  lancements.
-- **Reconnexion automatique** : si le service OpenCode redémarre, l'application
-  retrouve le nouveau port et se reconnecte.
-- **Environnements multiples** : le local et plusieurs hôtes SSH sont affichés
-  côte à côte, dans des sections délimitées et toujours local en premier. Chaque
-  section a ses propres sessions, stats et boutons **Nouvelle** / **Suivre**.
-- **Connexion distante SSH** : gère un service OpenCode distant via un tunnel
-  SSH, avec authentification par **clé privée** ou **mot de passe**. Un
-  environnement peut être déconnecté ou quitté (retiré du tableau de bord).
-- **Questions de l'agent** : quand OpenCode utilise l'outil `question`, le
-  formulaire s'affiche directement dans la session (choix simple, choix
-  multiple, réponse libre) avec **Répondre** et **Refuser**. La carte passe en
-  « action requise » et la session ne reste plus bloquée sans retour visuel.
-- **Français / English** : interface bilingue avec un bouton **Paramètres**
-  (d'autres options y seront ajoutées).
-- **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
-  fenêtre.
+- **Multi-session dashboard**: responsive card grid.
+- **Live status**: running / inactive / failed / interrupted / retrying, with
+  the current run duration.
+- **Card color code**: amber = user action required, green = running, gray =
+  inactive (border, tinted background and left stripe).
+- **Urgency ordering**: sessions waiting for an action come first, then running
+  sessions, then inactive ones.
+- **Subagent action required**: the parent session also turns amber; the
+  subagent is clickable in the side panel to open its session and answer the
+  permission.
+- **Subagents**: active and total counts, including nested subagents when their
+  hierarchy is present in the recent catalog.
+- **Context**: used tokens / model limit with a colored gauge.
+- **Detail view**: message history, collapsible tool calls, collapsed reasoning,
+  live response streaming.
+- **Full Markdown rendering**: headings, lists, task lists, tables, quotes,
+  links, images, syntax-highlighted code blocks and GFM alerts.
+- **Real OpenCode CLI theme**: reads `cli.json` and applies the selected theme
+  by default. A picker in **Settings** lets you choose among the 34 embedded
+  themes and custom themes, or go back to the OpenCode theme. Applied
+  immediately.
+- **Interaction**: send prompts, interrupt execution, answer permission
+  requests (`once`, `always`, `deny`).
+- **Session creation**: directory chooser powered by the OpenCode API, model
+  picker with the OpenCode default first.
+- **Model switching**: click the model name in a session header or side panel.
+- **Readable ordering**: action required, then running, then inactive; within
+  the same status, the most recently used session comes first (including right
+  after an execution finishes).
+- **Renaming**: rename a session from its card (✏ icon) or the side panel; the
+  title is saved in OpenCode and stays searchable.
+- **Session picker**: search by title, directory, agent or ID; include or hide
+  subagents.
+- **Persistent tracking**: the tracked-session list survives restarts.
+- **Automatic reconnection**: if the OpenCode service restarts, the app finds
+  the new port and reconnects.
+- **Multiple environments**: local and several SSH hosts are shown side by
+  side in delimited sections, always local first. Each section has its own
+  sessions, stats and **New** / **Follow** buttons.
+- **Remote SSH connection**: manage a remote OpenCode service through an SSH
+  tunnel, with **private key** or **password** authentication. An environment
+  can be disconnected or left (removed from the dashboard).
+- **Agent questions**: when OpenCode uses the `question` tool, the form appears
+  directly in the session (single choice, multiple choice, free answer) with
+  **Answer** and **Decline**. The card turns "action required" so the session
+  is no longer blocked without feedback.
+- **French / English UI**: language switch in the **Settings** dialog, with
+  more options to come.
+- **Diagnostic mode**: `--probe` prints connection and API status without
+  opening a window.
 
-## Prérequis
+## Requirements
 
-- Rust stable (édition 2024, testé avec rustc 1.99).
-- OpenCode **V2** installé et lancé au moins une fois pour que le service
-  d'arrière-plan soit disponible.
-- Linux avec X11 ou Wayland (testé sous WSLg). Le rendu utilise OpenGL
-  (`glow`) et bascule sur le rendu logiciel si nécessaire.
+- Stable Rust (edition 2024, tested with rustc 1.99).
+- OpenCode **V2** installed and started at least once, so the background
+  service is available.
+- Linux with X11 or Wayland (tested under WSLg). Rendering uses OpenGL
+  (`glow`) and falls back to software rendering when needed.
 
-## Lancer l'application
+## Run
 
 ```sh
 cargo run --release
 ```
 
-Ou pour compiler puis lancer :
+Or build then run:
 
 ```sh
 cargo build --release
 ./target/release/opencode-manager
 ```
 
-Diagnostic sans interface :
+Headless diagnostic:
 
 ```sh
 cargo run -- --probe
 ```
 
-### Dépannage graphique (WSL / pilotes OpenGL)
+### Graphics troubleshooting (WSL / OpenGL drivers)
 
-Sous WSLg, le pilote OpenGL matériel est souvent instable : avertissements
-`libEGL`, écran noir ou fermeture de l'application au redimensionnement. Depuis
-la v0.3.0, l'application détecte WSL et utilise automatiquement :
+On WSLg, the hardware OpenGL driver is often unstable: `libEGL` warnings, black
+window or the app closing when the window is resized. Since v0.3.0 the app
+detects WSL and automatically uses:
 
-- le **rendu logiciel** (`LIBGL_ALWAYS_SOFTWARE=1`) ;
-- le backend **X11** (XWayland) plutôt que Wayland.
+- **software rendering** (`LIBGL_ALWAYS_SOFTWARE=1`);
+- the **X11** backend (XWayland) instead of Wayland.
 
-Ces réglages peuvent être forcés ou annulés :
+These defaults can be forced or overridden:
 
 ```sh
-# Forcer le rendu logiciel
+# Force software rendering
 OPENCODE_MANAGER_GL=software cargo run --release
 
-# Revenir au rendu OpenGL matériel
+# Go back to hardware OpenGL
 OPENCODE_MANAGER_GL=native cargo run --release
 
-# Forcer X11 (comportement WSL par défaut)
+# Force X11 (WSL default)
 OPENCODE_MANAGER_BACKEND=x11 cargo run --release
 
-# Garder Wayland
+# Keep Wayland
 OPENCODE_MANAGER_BACKEND=wayland cargo run --release
 ```
 
-## Utilisation
+## Usage
 
-### Suivre une session existante
+### Follow an existing session
 
-1. Clique sur **Suivre**.
-2. Cherche la session voulue, puis clique sur **Suivre**.
-3. Répète l'opération pour chaque session à surveiller.
-4. Clique sur une carte pour ouvrir la session en grand.
-5. Écris un message et valide avec **Envoyer** ou `Entrée`. `Maj+Entrée` insère un saut de ligne.
-6. `Échap` ou **← Tableau de bord** revient à la grille.
-7. La croix `×` d'une carte, ou **× Ne plus suivre cette session** dans le
-   panneau latéral, ferme le suivi. La session continue de tourner dans
-   OpenCode.
+1. Click **Follow**.
+2. Search for the session and click **Follow**.
+3. Repeat for every session you want to monitor.
+4. Click a card to open the session full-size.
+5. Type a message and send it with **Send** or `Enter`. `Shift+Enter` inserts a new line.
+6. `Esc` or **← Dashboard** returns to the grid.
+7. The `×` on a card, or **× Stop following this session** in the side panel,
+   stops tracking. The session keeps running in OpenCode.
 
-### Créer une session
+### Create a session
 
-1. Clique sur **+ Nouvelle** (ou **+ Nouvelle session** sur l'écran vide).
-2. Saisis le répertoire de travail, ou clique sur **Parcourir…** pour ouvrir le
-   navigateur de dossiers intégré (liste fournie par l'API OpenCode).
-3. Choisis le modèle : **Défaut OpenCode** est proposé en premier, puis la
-   liste des modèles disponibles avec recherche.
-4. Clique sur **Créer la session**. Elle est créée via
-   `POST /api/session`, ajoutée au suivi et ouverte directement.
+1. Click **+ New** (or **+ New session** on the empty screen).
+2. Type the working directory, or click **Browse…** to use the built-in
+   directory browser (backed by the OpenCode API).
+3. Pick a model: **OpenCode default** is offered first, followed by the
+   searchable model list.
+4. Click **Create session**. It is created through `POST /api/session`, added to
+   the dashboard and opened directly.
 
-Le dernier répertoire utilisé est mémorisé dans la configuration de
-l'application.
+The last used directory is remembered in the application config.
 
-### Paramètres, langue et connexion distante
+### Settings, language and remote connection
 
-Le bouton **Paramètres** de la barre supérieure ouvre une fenêtre qui permet :
+The **Settings** button in the top bar opens a dialog where you can:
 
-- de choisir **Français** ou **English** (appliqué immédiatement et mémorisé) ;
-- de gérer les **environnements OpenCode** :
-  - **Local** : toujours présent, lit `~/.local/state/opencode/service.json` ;
-  - **Distant (SSH)** : ajoute un environnement avec hôte, port, utilisateur,
-    authentification par clé privée (chemin local + phrase de passe) ou mot de
-    passe, chemin optionnel du `service.json` distant.
-- Chaque environnement distant peut être **déconnecté** (les sessions suivies
-  restent en mémoire et réapparaissent à la reconnexion) ou **retiré**
-  (quitter l'environnement : sa connexion est fermée et ses sessions suivies
-  disparaissent du tableau de bord).
-- Clique sur **Ajouter et connecter** pour ouvrir le tunnel SSH. Le service
-  OpenCode distant doit tourner et le serveur SSH doit autoriser le transfert
-  TCP (`AllowTcpForwarding`, activé par défaut).
+- switch between **French** and **English** (applied immediately and persisted);
+- manage **OpenCode environments**:
+  - **Local**: always present, reads `~/.local/state/opencode/service.json`;
+  - **Remote (SSH)**: add an environment with host, port, user,
+    authentication with a private key (local path + passphrase) or password,
+    optional remote `service.json` path.
+- Each remote environment can be **disconnected** (tracked sessions remain and
+  come back on reconnect) or **removed** (leave the environment: its
+  connection closes and its tracked sessions disappear from the dashboard).
+- Click **Add and connect** to open the SSH tunnel. The remote OpenCode
+  service must be running and the SSH server must allow TCP forwarding
+  (`AllowTcpForwarding`, enabled by default).
 
-L'application lit automatiquement le `service.json` distant (par commande SSH,
-avec repli SFTP si l'exécution de commandes est restreinte) pour récupérer le
-port et le mot de passe du service, puis crée un tunnel local
-`127.0.0.1:<port>` → `127.0.0.1:<port distant>`. Toutes les fonctions (chat,
-permissions, sous-agents, modèles, navigateur de dossiers, SSE) passent par ce
-tunnel.
+The app reads the remote `service.json` (over an SSH command, with an SFTP
+fallback when command execution is restricted) to get the service port and
+password, then creates a local tunnel `127.0.0.1:<port>` → `127.0.0.1:<remote port>`.
+All features (chat, permissions, subagents, models, directory browser, SSE) go
+through that tunnel.
 
-La clé d'hôte SSH est vérifiée via `~/.ssh/known_hosts` avec un premier
-enregistrement automatique (TOFU). Le mot de passe SSH est stocké dans le
-fichier de configuration local, protégé en `chmod 600`.
+The SSH host key is verified via `~/.ssh/known_hosts` with automatic first-use
+recording (TOFU). The SSH password is stored in the local config file, protected
+with `chmod 600`.
 
-#### Dépannage SSH
+#### SSH troubleshooting
 
-- **`service.json distant introuvable`** : le service OpenCode n'est pas lancé
-  sur l'hôte distant, ou le fichier est dans un autre `HOME` /
-  `XDG_STATE_HOME`. Vérifie avec :
+- **`Remote service.json not found`**: OpenCode is not running on the remote
+  host, or the file is under another `HOME` / `XDG_STATE_HOME`. Check with:
   ```sh
   ssh user@host 'cat ~/.local/state/opencode/service.json'
   ```
-  puis renseigne le chemin exact dans **Fichier service distant**.
-- **`service.json distant vide`** : le service est en cours de démarrage ou le
-  fichier est vide.
-- **`Connection refused`** : mauvais hôte/port ou serveur SSH absent.
-- **`Permission denied`** : clé, phrase de passe, mot de passe ou utilisateur
-  incorrect.
+  then set the exact path in **Remote service file**.
+- **`Remote service.json is empty`**: the service is still starting or the file
+  is empty.
+- **`Connection refused`**: wrong host/port or no SSH server.
+- **`Permission denied`**: wrong key, passphrase, password or user.
 
-Chaque session suivie est rattachée à l'environnement sur lequel elle a été
-ajoutée (local ou SSH). Le tableau de bord affiche une section par
-environnement, dans l'ordre : local, puis les hôtes SSH dans leur ordre
-d'ajout. La création d'une session et le sélecteur **Suivre** demandent
-l'environnement cible ; le bouton **Nouvelle** d'une section le préremplit.
+Each tracked session belongs to the environment where it was added (local or
+SSH). The dashboard shows one section per environment: local first, then SSH
+hosts in the order they were added. Session creation and the **Follow** picker
+ask for the target environment; the **New** button of a section pre-fills it.
 
-Cette fenêtre accueillera les prochaines options de l'application.
+This dialog will host future options.
 
-### Renommer une session
+### Rename a session
 
-Clique sur l'icône **✏** en haut à droite d'une carte, ou sur **✏ Renommer la
-session** dans le panneau latéral d'une session ouverte. Saisis le nouveau
-titre puis valide avec **Entrée** ou **Renommer**. Le titre est enregistré
-côté OpenCode (il apparaît aussi dans le TUI) et le tri par dernière
-utilisation n'est pas modifié.
+Click the **✏** icon at the top right of a card, or **✏ Rename session** in the
+side panel of an open session. Type the new title and confirm with **Enter** or
+**Rename**. The title is saved in OpenCode (it also appears in the TUI) and the
+last-used ordering is unchanged.
 
-### Répondre aux questions de l'agent
+### Answer agent questions
 
-Quand l'agent utilise l'outil `question`, un encadré ambré apparaît au-dessus
-du champ de message :
+When the agent uses the `question` tool, an amber panel appears above the
+message box:
 
-- chaque question affiche son intitulé, son explication et ses options ;
-- les questions à choix multiple se cochent, les autres se sélectionnent ;
-- le champ **Autre réponse…** permet une réponse libre ;
-- **Répondre** envoie toutes les réponses, **Refuser** annule la demande pour
-  que l'agent continue sans réponse.
+- each question shows its title, explanation and options;
+- multiple-choice questions use checkboxes, single-choice ones use selection;
+- the **Other answer…** field accepts a free-form answer;
+- **Answer** submits all answers, **Decline** cancels the request so the agent
+  continues without an answer.
 
-Si la question vient d'un sous-agent, la session parente passe aussi en action
-requise ; ouvre le sous-agent depuis le panneau de droite pour y répondre.
+If the question comes from a subagent, the parent session also shows as action
+required; open the subagent from the right panel to answer it.
 
-### Changer de modèle
+### Change model
 
-Dans une session ouverte, clique sur le nom du modèle :
+In an open session, click the model name:
 
-- dans l'en-tête de la conversation (souligné) ;
-- ou dans la ligne **Modèle** du panneau latéral.
+- in the conversation header (underlined);
+- or in the **Model** row of the side panel.
 
-La fenêtre de choix s'ouvre avec le modèle actuel marqué `ACTUEL`. La sélection
-est appliquée immédiatement via `POST /api/session/{id}/model`.
+The picker opens with the current model marked `CURRENT`. The selection is
+applied immediately through `POST /api/session/{id}/model`.
 
-## Comment ça fonctionne
+## How it works
 
-L'application ne lance pas OpenCode : elle se connecte au **service
-d'arrière-plan** déjà utilisé par le TUI.
+The app does not start OpenCode: it connects to the **background service**
+already used by the TUI.
 
-1. Elle lit `~/.local/state/opencode/service.json` (ou
-   `$XDG_STATE_HOME/opencode/service.json`) pour récupérer l'URL et le mot de
-   passe.
-2. L'authentification est en Basic Auth avec l'utilisateur `opencode`.
-3. Un moteur Tokio interroge périodiquement :
-   - `GET /api/session` : catalogue des sessions récentes ;
-   - `GET /api/session/active` : sessions en cours ;
-   - `GET /api/session/{id}` : état, titre, modèle, tokens cumulés ;
-   - `GET /api/session?parentID={id}` : sous-agents ;
-   - `GET /api/session/{id}/message` : historique et dernier contexte ;
-   - `GET /api/session/{id}/permission` : permissions en attente ;
-   - `GET /api/model` : limites de contexte des modèles.
-4. Un flux SSE `GET /api/event` met à jour l'état en temps réel
+1. It reads `~/.local/state/opencode/service.json` (or
+   `$XDG_STATE_HOME/opencode/service.json`) to get the URL and password.
+2. Authentication uses Basic Auth with the `opencode` user.
+3. A Tokio engine polls:
+   - `GET /api/session`: recent session catalog;
+   - `GET /api/session/active`: running sessions;
+   - `GET /api/session/{id}`: status, title, model, cumulative tokens;
+   - `GET /api/session?parentID={id}`: subagents;
+   - `GET /api/session/{id}/message`: history and latest context;
+   - `GET /api/session/{id}/permission`: pending permissions;
+   - `GET /api/model`: model context limits.
+4. A `GET /api/event` SSE stream updates state in real time
    (`session.status`, `session.execution.*`, `session.text.delta`,
-   `session.tool.*`, `permission.*`, `session.updated`, etc.).
-5. Les actions utilisent `POST /api/session/{id}/prompt`,
-   `POST /api/session/{id}/interrupt` et
+   `session.tool.*`, `permission.*`, etc.).
+5. Actions use `POST /api/session/{id}/prompt`,
+   `POST /api/session/{id}/interrupt` and
    `POST /api/session/{id}/permission/{requestID}/reply`.
 
-### Calcul du contexte
+### Context computation
 
-Le contexte affiché correspond au dernier message assistant terminé :
+The displayed context is based on the last completed assistant message:
 
 ```text
 input + cache.read + cache.write + output
 ```
 
-La limite provient de `limit.context` du modèle dans `/api/model`. Le contexte
-est rafraîchi un peu moins souvent que le statut (toutes les ~6 s) pour limiter
-les requêtes.
+The limit comes from `limit.context` in `/api/model`. Context is refreshed less
+often than status (about every 6 s) to limit requests.
 
-### Sous-agents
+### Subagents
 
-Les sous-agents sont des sessions enfants (`parentID`). L'application construit
-la chaîne des parents pour compter aussi les sous-agents imbriqués. Le compteur
-affiche `actifs / total`.
+Subagents are child sessions (`parentID`). The app walks the parent chain to
+count nested subagents too. The counter shows `active / total`.
 
-### Rendu Markdown et thème CLI
+### Markdown rendering and CLI theme
 
-Le chat utilise `egui_commonmark` (CommonMark + GFM) pour un rendu complet :
-titres, emphases, listes imbriquées, cases à cocher, tableaux, citations,
-liens cliquables, images, blocs de code avec coloration syntaxique et alertes
-GitHub (`[!NOTE]`, `[!WARNING]`, etc.).
+The chat uses `egui_commonmark` (CommonMark + GFM) for full rendering:
+headings, emphasis, nested lists, task lists, tables, quotes, clickable links,
+images, syntax-highlighted code blocks and GitHub alerts (`[!NOTE]`,
+`[!WARNING]`, etc.).
 
-L'habillage et les couleurs Markdown sont résolus depuis la configuration du
-vrai client OpenCode :
+Appearance and Markdown colors are resolved from the real OpenCode CLI config:
 
-1. lecture de `$XDG_CONFIG_HOME/opencode/cli.json` (ou
-   `~/.config/opencode/cli.json`) ;
-2. fusion de `OPENCODE_CLI_CONFIG_CONTENT` par-dessus, comme le fait le CLI ;
-3. lecture de `theme.name` (défaut `opencode`) et `theme.mode`
-   (`system`, `dark`, `light`) ;
-4. thème custom prioritaire dans `.opencode/themes/<nom>.json` (projet), puis
-   `~/.config/opencode/themes/<nom>.json` (global) ;
-5. sinon, thème intégré parmi les 34 thèmes OpenCode embarqués
-   (`opencode`, `tokyonight`, `catppuccin`, `gruvbox`, `dracula`, `nord`,
-   `github`, `solarized`, etc.).
+1. read `$XDG_CONFIG_HOME/opencode/cli.json` (or
+   `~/.config/opencode/cli.json`);
+2. merge `OPENCODE_CLI_CONFIG_CONTENT` over it, as the CLI does;
+3. read `theme.name` (default `opencode`) and `theme.mode`
+   (`system`, `dark`, `light`);
+4. prefer a custom theme in `.opencode/themes/<name>.json` (project), then
+   `~/.config/opencode/themes/<name>.json` (global);
+5. otherwise use one of the 34 embedded OpenCode themes (`opencode`,
+   `tokyonight`, `catppuccin`, `gruvbox`, `dracula`, `nord`, `github`,
+   `solarized`, etc.).
 
-Le mode `system` utilise le fond de terminal publié par OpenCode dans
-`~/.local/state/opencode/latest/tui/system-theme.json` pour choisir entre clair
-et sombre. Les couleurs de fond, panneaux, bordures, textes, accents, liens,
-fonds de code et la coloration syntaxique suivent le thème résolu. Les titres
-Markdown reprennent la couleur de texte (limite du moteur de rendu
-`egui_commonmark`, qui n'expose pas une couleur par type d'élément).
+`system` mode uses the terminal background published by OpenCode in
+`~/.local/state/opencode/latest/tui/system-theme.json` to choose light or dark.
+Background, panels, borders, text, accents, links, code backgrounds and syntax
+colors follow the resolved theme. Markdown headings use the text color
+(limitation of the `egui_commonmark` renderer, which does not expose a color per
+element type).
 
-Le rendu Markdown applique les couleurs `markdown.*` du thème par élément :
-titres, gras, italique, code inline et citations. Cela passe par un petit patch
-local de `egui_commonmark_backend` (dossier `vendor/`). Les puces de listes et
-les règles horizontales peuvent encore utiliser les couleurs egui par défaut.
+Markdown rendering applies the theme's `markdown.*` colors per element:
+headings, bold, italic, inline code and blockquotes. This uses a small local
+patch of `egui_commonmark_backend` (in `vendor/`). List bullets and horizontal
+rules may still use egui defaults.
 
-Le thème suit par défaut celui du CLI OpenCode. Dans **Paramètres → Thème**,
-tu peux choisir un autre thème parmi les thèmes intégrés et les thèmes custom
-présents dans `~/.config/opencode/themes` ou `.opencode/themes`. L'option
-**Suivre OpenCode** revient au thème du CLI. Le bouton **Recharger** relit
-`cli.json` sans redémarrer l'application.
+The theme follows the OpenCode CLI theme by default. In **Settings → Theme**
+you can pick another theme among the embedded themes and the custom themes in
+`~/.config/opencode/themes` or `.opencode/themes`. **Follow OpenCode** goes back
+to the CLI theme. The **Reload** button rereads `cli.json` without restarting.
 
-Le choix est propre à OpenCode Manager ; il ne modifie pas la configuration
-du CLI OpenCode.
+The choice is specific to OpenCode Manager; it does not modify the OpenCode CLI
+configuration.
 
-Les thèmes intégrés (`assets/themes.json`) sont les assets du projet OpenCode
-(distribué sous licence MIT).
+The embedded themes (`assets/themes.json`) are OpenCode project assets (MIT).
 
-## Configuration et variables d'environnement
+## Configuration and environment variables
 
-La liste des sessions suivies, le dernier répertoire utilisé et la langue de
-l'interface sont enregistrés dans :
+Tracked sessions, the last used directory and the UI language are stored in:
 
 ```text
 ~/.config/opencode-manager/config.json
 ```
 
-Variables utiles :
+Useful environment variables:
 
-| Variable | Rôle |
+| Variable | Purpose |
 | --- | --- |
-| `OPENCODE_URL` | Force l'URL du service (ex. `http://127.0.0.1:49374`). |
-| `OPENCODE_PASSWORD` | Mot de passe Basic Auth si `OPENCODE_URL` est forcé. |
-| `OPENCODE_USERNAME` | Utilisateur Basic Auth (défaut : `opencode`). |
-| `OPENCODE_SERVICE_FILE` | Chemin alternatif vers `service.json`. |
-| `OPENCODE_MANAGER_CONFIG_DIR` | Répertoire de configuration de l'application. |
-| `OPENCODE_CLI_CONFIG_CONTENT` | JSON inline fusionné sur `cli.json` (thème, etc.). |
-| `OPENCODE_MANAGER_GL` | `software` ou `native` : force le rendu OpenGL. |
-| `OPENCODE_MANAGER_BACKEND` | `x11` ou `wayland` : force le backend graphique. |
+| `OPENCODE_URL` | Override the service URL (e.g. `http://127.0.0.1:49374`). |
+| `OPENCODE_PASSWORD` | Basic Auth password when `OPENCODE_URL` is set. |
+| `OPENCODE_USERNAME` | Basic Auth user (default: `opencode`). |
+| `OPENCODE_SERVICE_FILE` | Alternative path to `service.json`. |
+| `OPENCODE_MANAGER_CONFIG_DIR` | Application config directory. |
+| `OPENCODE_CLI_CONFIG_CONTENT` | Inline JSON merged over `cli.json` (theme, etc.). |
+| `OPENCODE_MANAGER_GL` | `software` or `native`: force the OpenGL renderer. |
+| `OPENCODE_MANAGER_BACKEND` | `x11` or `wayland`: force the graphics backend. |
 
-La liste des environnements (`local` + SSH avec `host`, `port`, `user`,
-méthode d'authentification), l'environnement de chaque session suivie et la
-dernière session ouverte par environnement sont enregistrés dans le même
-fichier. Les anciennes configurations à connexion unique sont migrées
-automatiquement.
+The environment list (`local` + SSH with `host`, `port`, `user`,
+authentication method), each tracked session's environment and the last opened
+session per environment are saved in
+the same file.
 
-## Structure du code
+## Code structure
 
 ```text
 src/
-  main.rs      point d'entrée, fenêtre eframe, mode --probe
-  api.rs       client HTTP de l'API OpenCode + découverte du service
-  engine.rs    runtime Tokio, polling, flux SSE, commandes
-  theme.rs     résolution du thème et de la conf OpenCode CLI
-  remote.rs    connexion SSH, découverte du service distant et tunnel TCP
-  model.rs     structures de données et helpers d'affichage
-  state.rs     état partagé entre le moteur et l'UI
-  config.rs    persistance des sessions suivies, du répertoire et de la langue
-  i18n.rs      traductions françaises / anglaises
-  ui/mod.rs    tableau de bord, vue détaillée, sélecteur, rendu du chat
+  main.rs      entry point, eframe window, --probe mode
+  api.rs       OpenCode HTTP client + service discovery
+  engine.rs    Tokio runtime, polling, SSE stream, commands
+  theme.rs     OpenCode CLI theme and config resolution
+  remote.rs    SSH connection, remote service discovery and TCP tunnel
+  model.rs     data structures and display helpers
+  state.rs     shared state between engine and UI
+  config.rs    tracked sessions, directory and language persistence
+  i18n.rs      French / English translations
+  ui/mod.rs    dashboard, detail view, pickers, chat rendering
 vendor/
-  egui_commonmark_backend/  patch local pour les couleurs Markdown par élément
+  egui_commonmark_backend/  local patch for per-element Markdown colors
 assets/
-  themes.json  thèmes intégrés OpenCode (34 thèmes) embarqués
+  themes.json  embedded OpenCode themes (34 themes)
 ```
 
-Le moteur et l'interface communiquent via :
+The engine and UI communicate through:
 
-- un `Arc<Mutex<Shared>>` pour l'état (lecture par l'UI, écriture par le
-  moteur) ;
-- un canal `tokio::sync::mpsc` pour les commandes de l'UI vers le moteur.
+- an `Arc<Mutex<Shared>>` for state (UI reads, engine writes);
+- a `tokio::sync::mpsc` channel for commands from the UI to the engine.
 
-## Limites connues
+## Known limitations
 
-- L'historique du chat est chargé par pages de 150 messages (les plus récents).
-- Le catalogue du sélecteur contient les 500 sessions les plus récentes ; les
-  sessions plus anciennes ne sont pas listées.
-- Le contexte est une estimation basée sur le dernier message assistant
-  terminé ; pendant qu'un tour est en cours, la valeur peut être légèrement en
-  retard.
-- Les formulaires génériques (`/api/session/{id}/form`) ne sont pas encore
-  rendus ; seules les permissions sont gérées.
-- L'envoi de pièces jointes, de skills et de commandes slash n'est pas exposé
-  dans le composeur (texte uniquement).
-- Le navigateur de dossiers liste les répertoires mais ne permet pas d'en
-  créer un nouveau.
-- La liste des modèles est celle du service OpenCode global ; le modèle par
-  défaut, lui, est résolu par OpenCode pour le répertoire choisi.
-- Les couleurs par élément Markdown (titres, `strong`, `emphasis`, citations)
-  ne sont pas toutes exposées par `egui_commonmark` ; le texte, les liens, les
-  fonds de code et la coloration syntaxique suivent bien le thème CLI.
-- Les images Markdown distantes sont chargées par le loader HTTP d'egui ; les
-  images locales utilisent `file://` ou un chemin résolu par egui.
-- L'application est prévue pour un service OpenCode local ou distant via SSH.
-  Elle lit le mot de passe local ou distant et ne l'envoie qu'au service
-  configuré, à travers le tunnel SSH.
-- La connexion SSH utilise une clé privée ou un mot de passe. L'agent SSH, les
-  jump hosts et l'authentification keyboard-interactive ne sont pas encore
-  gérés. Le mot de passe SSH est stocké localement (fichier `chmod 600`).
+- Chat history is loaded in pages of 150 messages (the most recent ones).
+- The session picker catalog contains the 500 most recent sessions; older
+  sessions are not listed.
+- Context is an estimate based on the last completed assistant message; during
+  a turn the value can lag slightly.
+- Generic forms (`/api/session/{id}/form`) are not rendered yet; only
+  permissions are handled.
+- File attachments, skills and slash commands are not exposed in the composer
+  (text only).
+- The directory browser lists directories but cannot create a new one.
+- The model list is the global OpenCode service list; the default model itself
+  is resolved by OpenCode for the chosen directory.
+- Per-element Markdown colors (headings, `strong`, `emphasis`, quotes) are not
+  all exposed by `egui_commonmark`; text, links, code backgrounds and syntax
+  highlighting do follow the CLI theme.
+- Remote Markdown images are loaded by egui's HTTP loader; local images use
+  `file://` or a path resolved by egui.
+- The app targets a local or remote (SSH) OpenCode service. It reads the local
+  or remote password and only sends it to the configured service through the
+  SSH tunnel.
+- The SSH connection uses a private key or password. SSH agent, jump hosts and
+  keyboard-interactive authentication are not supported yet. The SSH password
+  is stored locally (file `chmod 600`).
 
-## Licence
+## Roadmap
 
-MIT. Les thèmes intégrés dans `assets/themes.json` proviennent du projet
-[OpenCode](https://github.com/anomalyco/opencode) (MIT).
+- System notifications when a tracked session finishes.
+- Drag-and-drop card reordering.
+- "Running only" filters and finished-session history.
+- Interactive forms and slash command support.
+- Embedded PTY terminal.
 
-## Pistes d'évolution
+## License
 
-- Notifications système quand une session suivie se termine.
-- Réorganisation des cartes par glisser-déposer.
-- Filtres « en cours uniquement » et historique des sessions terminées.
-- Support des formulaires interactifs et des commandes slash.
-- Vue terminal PTY intégrée.
+MIT. The themes embedded in `assets/themes.json` come from the
+[OpenCode](https://github.com/anomalyco/opencode) project (MIT).
