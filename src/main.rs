@@ -5,10 +5,13 @@ mod config;
 mod engine;
 mod i18n;
 mod model;
+mod notify;
 mod remote;
 mod state;
 mod theme;
+mod tray;
 mod ui;
+mod usage;
 
 use std::sync::{Arc, Mutex};
 
@@ -26,6 +29,8 @@ fn main() -> eframe::Result<()> {
 
     let shared = Arc::new(Mutex::new(state::Shared {
         language,
+        notifications: cfg.notifications.unwrap_or(true),
+        tray_enabled: cfg.tray.unwrap_or(true),
         ..Default::default()
     }));
     let commands = engine::start(shared.clone());
@@ -146,6 +151,19 @@ fn probe() -> eframe::Result<()> {
         );
         if let Some(err) = &env.error {
             println!("  erreur      : {err}");
+        }
+        if let Some(usage) = &env.usage
+            && let Some(go) = &usage.go
+        {
+            println!(
+                "  forfait     : 5h {:.0}% restant · 7j {:.0}% · 30j {:.0}%",
+                go.rolling.remaining(),
+                go.weekly.remaining(),
+                go.monthly.remaining()
+            );
+        }
+        if let Some(err) = &env.usage_error {
+            println!("  forfait err : {err}");
         }
         println!("  catalogue   : {} sessions", env.catalog.len());
     }

@@ -16,7 +16,8 @@ use crate::engine::Command;
 use crate::i18n::Language;
 use crate::model::{
     ModelInfo, ModelRef, PermissionReq, QuestionField, QuestionForm, QuestionKind, SessionInfo,
-    compact_json, format_ago, format_duration, format_tokens, now_ms, truncate_chars,
+    UsageLimits, UsageMeter, compact_json, format_ago, format_duration, format_number,
+    format_tokens, go_allowance, now_ms, remaining_requests, truncate_chars,
 };
 use crate::remote::{EnvironmentConfig, RemoteAuth, RemoteConfig};
 use crate::state::{Detail, Shared, Tracked};
@@ -47,6 +48,10 @@ struct EnvSnapshot {
     live: bool,
     error: Option<String>,
     service_url: String,
+    usage: Option<UsageLimits>,
+    usage_loading: bool,
+    usage_error: Option<String>,
+    usage_updated: i64,
     tracked: Vec<Tracked>,
     active: std::collections::HashSet<String>,
     pending_permissions: std::collections::HashMap<String, usize>,
@@ -88,6 +93,8 @@ struct Snapshot {
     total_questions: usize,
     total_tracked: usize,
     connected_envs: usize,
+    notifications: bool,
+    tray_enabled: bool,
 }
 
 impl Snapshot {
@@ -199,6 +206,15 @@ pub struct ManagerApp {
     rename: Option<RenameTarget>,
     rename_input: String,
     rename_focus: bool,
+    drafts: std::collections::HashMap<(String, String), String>,
+    draft_session: Option<(String, String)>,
+    notifier: crate::notify::Notifier,
+    tray: Option<crate::tray::Tray>,
+    tray_attempted: bool,
+    waiting_seen: std::collections::HashSet<(String, String)>,
+    running_seen: std::collections::HashSet<(String, String)>,
+    notifications_ready: bool,
+    usage_open: bool,
 }
 
 impl ManagerApp {
@@ -220,6 +236,12 @@ impl ManagerApp {
                 theme.name
             );
         }
+        let tray_enabled = shared.lock().map(|sh| sh.tray_enabled).unwrap_or(false);
+        let tray = if tray_enabled {
+            crate::tray::Tray::new(cc.egui_ctx.clone())
+        } else {
+            None
+        };
         Self {
             shared,
             tx,
@@ -251,6 +273,15 @@ impl ManagerApp {
             rename: None,
             rename_input: String::new(),
             rename_focus: false,
+            drafts: std::collections::HashMap::new(),
+            draft_session: None,
+            notifier: crate::notify::Notifier::start(),
+            tray,
+            tray_attempted: tray_enabled,
+            waiting_seen: std::collections::HashSet::new(),
+            running_seen: std::collections::HashSet::new(),
+            notifications_ready: false,
+            usage_open: false,
         }
     }
 
@@ -394,6 +425,10 @@ impl ManagerApp {
                 live: env.live,
                 error: env.error.clone(),
                 service_url: env.service_url.clone(),
+                usage: env.usage.clone(),
+                usage_loading: env.usage_loading,
+                usage_error: env.usage_error.clone(),
+                usage_updated: env.usage_updated,
                 tracked,
                 active: env.active.clone(),
                 pending_permissions,
@@ -449,6 +484,8 @@ impl ManagerApp {
             total_questions,
             total_tracked,
             connected_envs,
+            notifications: sh.notifications,
+            tray_enabled: sh.tray_enabled,
         }
     }
 }
@@ -484,12 +521,13 @@ impl eframe::App for ManagerApp {
                 env: env.clone(),
                 id: id.clone(),
             };
-            self.input.clear();
             self.send(Command::Open { env, id });
         }
 
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.rename.is_some() {
+            if self.usage_open {
+                self.usage_open = false;
+            } else if self.rename.is_some() {
                 self.rename = None;
             } else if self.settings_open {
                 self.settings_open = false;
@@ -512,6 +550,10 @@ impl eframe::App for ManagerApp {
         }
 
         let snap = self.snapshot();
+        self.sync_draft();
+        let focused = ui.ctx().input(|i| i.focused);
+        self.check_notifications(&snap, focused);
+        self.update_tray(ui.ctx(), &snap);
 
         self.top_bar(ui, &snap);
 
@@ -545,6 +587,9 @@ impl eframe::App for ManagerApp {
         }
         if self.rename.is_some() {
             self.rename_dialog(&ctx);
+        }
+        if self.usage_open {
+            self.usage_window(&ctx, &snap);
         }
     }
 }
@@ -661,6 +706,14 @@ impl ManagerApp {
                             .clicked()
                         {
                             self.open_settings(snap);
+                        }
+                        if ui
+                            .add(Button::new(RichText::new(self.usage_label(snap)).size(12.5)))
+                            .on_hover_text(tr!("Forfait OpenCode Go : 5 h, hebdomadaire et mensuel"))
+                            .clicked()
+                        {
+                            self.usage_open = true;
+                            self.send(Command::RefreshAll);
                         }
                     });
                 });
@@ -870,6 +923,51 @@ impl ManagerApp {
                         );
                     }
                 });
+                if let Some(usage) = &env.usage
+                    && let Some(go) = &usage.go
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr!("Forfait")).size(9.5).color(pal().faint));
+                        usage_chip(ui, tr!("5h"), &go.rolling);
+                        usage_chip(ui, tr!("7j"), &go.weekly);
+                        usage_chip(ui, tr!("30j"), &go.monthly);
+                        if env.usage_loading {
+                            ui.spinner();
+                        }
+                        if ui
+                            .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
+                            .on_hover_text(tr!("Actualiser le forfait"))
+                            .clicked()
+                        {
+                            self.send(Command::RefreshUsage(env.id.clone()));
+                        }
+                    });
+                } else if env.usage_loading {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(
+                            RichText::new(tr!("Chargement du forfait…"))
+                                .size(9.5)
+                                .color(pal().faint),
+                        );
+                    });
+                } else if let Some(err) = &env.usage_error {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(tr!("Forfait indisponible"))
+                                .size(9.5)
+                                .color(pal().amber),
+                        )
+                        .on_hover_text(err);
+                        if ui
+                            .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
+                            .on_hover_text(tr!("Actualiser le forfait"))
+                            .clicked()
+                        {
+                            self.send(Command::RefreshUsage(env.id.clone()));
+                        }
+                    });
+                }
 
                 if let Some(err) = &env.error {
                     ui.add_space(6.0);
@@ -951,6 +1049,7 @@ impl ManagerApp {
         pending_permissions: usize,
         pending_questions: usize,
     ) {
+        let has_draft = self.drafts.contains_key(&(t.host.clone(), t.id.clone()));
         let (rect, response) = ui.allocate_exact_size(vec2(width, CARD_HEIGHT), Sense::click());
         let hovered = response.hovered();
         let actions = pending_permissions + pending_questions;
@@ -1044,6 +1143,9 @@ impl ManagerApp {
             }
             if pending_questions > 0 {
                 pill(ui, &tr!("{} QUESTION(S)", pending_questions), pal().amber);
+            }
+            if has_draft {
+                pill(ui, tr!("BROUILLON"), pal().accent);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 let right = if t.running {
@@ -1190,7 +1292,6 @@ impl ManagerApp {
                     env: t.host.clone(),
                     id: t.id.clone(),
                 };
-                self.input.clear();
                 self.send(Command::Open {
                     env: t.host.clone(),
                     id: t.id.clone(),
@@ -1474,7 +1575,6 @@ impl ManagerApp {
                                             env: d.host.clone(),
                                             id: child.id.clone(),
                                         };
-                                        self.input.clear();
                                         self.focus_input = false;
                                         self.send(Command::Open {
                                             env: d.host.clone(),
@@ -2071,6 +2171,9 @@ impl ManagerApp {
                             text,
                         });
                         self.input.clear();
+                        if let Some(key) = self.draft_session.clone() {
+                            self.drafts.remove(&key);
+                        }
                     }
                 }
             });
@@ -2564,6 +2667,18 @@ impl ManagerApp {
                     );
                 }
 
+                if let Some(usage) = env_snap.and_then(|env| env.usage.as_ref())
+                    && let Some(go) = &usage.go
+                {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tr!("Forfait")).size(10.0).color(pal().faint));
+                        usage_chip(ui, tr!("5h"), &go.rolling);
+                        usage_chip(ui, tr!("7j"), &go.weekly);
+                        usage_chip(ui, tr!("30j"), &go.monthly);
+                    });
+                    ui.add_space(2.0);
+                }
+
                 if loading {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -2579,42 +2694,136 @@ impl ManagerApp {
                 }
 
                 let query = picker.search.trim().to_lowercase();
+                let mut groups: std::collections::BTreeMap<String, Vec<&ModelInfo>> =
+                    std::collections::BTreeMap::new();
+                for model in models {
+                    if !query.is_empty() {
+                        let hay = format!("{} {} {}", model.name, model.id, model.provider_id)
+                            .to_lowercase();
+                        if !hay.contains(&query) {
+                            continue;
+                        }
+                    }
+                    groups
+                        .entry(model.provider_id.clone())
+                        .or_default()
+                        .push(model);
+                }
+                let shown: usize = groups.values().map(Vec::len).sum();
+                let go_meter = env_snap
+                    .and_then(|env| env.usage.as_ref())
+                    .and_then(|usage| usage.go.as_ref());
+
                 ScrollArea::vertical()
                     .id_salt("model_picker_scroll")
                     .auto_shrink([false, false])
-                    .max_height(400.0)
+                    .max_height(430.0)
                     .show(ui, |ui| {
-                        let mut shown = 0usize;
-                        for model in models {
-                            if !query.is_empty() {
-                                let hay =
-                                    format!("{} {} {}", model.name, model.id, model.provider_id)
-                                        .to_lowercase();
-                                if !hay.contains(&query) {
-                                    continue;
-                                }
-                            }
-                            shown += 1;
-                            let is_current = current.as_ref() == Some(&model.model_ref());
+                        for (provider, items) in &groups {
+                            ui.add_space(8.0);
                             ui.horizontal(|ui| {
+                                status_dot(ui, pal().accent, false);
+                                ui.label(
+                                    RichText::new(provider)
+                                        .size(12.0)
+                                        .strong()
+                                        .color(pal().text),
+                                );
+                                pill(ui, &format!("{}", items.len()), pal().muted);
+                                if provider == "opencode-go" {
+                                    pill(ui, tr!("GO"), pal().green);
+                                }
+                            });
+                            ui.add_space(2.0);
+                            for model in items {
+                                let is_current = current.as_ref() == Some(&model.model_ref());
+                                let mut hover = model.label();
+                                if provider == "opencode-go"
+                                    && let Some(allowance) = go_allowance(&model.id)
+                                {
+                                    let monthly_go = allowance
+                                        .go_monthly_usd
+                                        .map(|value| format!("${value}"))
+                                        .unwrap_or_else(|| "∞".to_string());
+                                    let monthly_plus = allowance
+                                        .go_plus_monthly_usd
+                                        .map(|value| format!("${value}"))
+                                        .unwrap_or_else(|| "∞".to_string());
+                                    hover = format!(
+                                        "{hover}\n{}\n{}",
+                                        allowance.name,
+                                        tr!(
+                                            "Limite mensuelle : Go {} · Go Plus {}",
+                                            monthly_go,
+                                            monthly_plus
+                                        )
+                                    );
+                                }
                                 let response = ui
                                     .selectable_label(
                                         is_current,
                                         RichText::new(&model.name).size(13.0).strong(),
                                     )
-                                    .on_hover_text(model.label());
+                                    .on_hover_text(hover);
                                 if response.clicked() {
                                     chosen = Some(Some(model.model_ref()));
                                 }
-                                ui.label(
-                                    RichText::new(&model.provider_id)
-                                        .size(10.0)
-                                        .color(pal().faint),
-                                );
                                 if is_current {
                                     pill(ui, tr!("ACTUEL"), pal().accent);
                                 }
-                            });
+                                if provider == "opencode-go"
+                                    && let Some(allowance) = go_allowance(&model.id)
+                                {
+                                    let go_value = allowance
+                                        .go_requests
+                                        .map(format_number)
+                                        .unwrap_or_else(|| "∞".to_string());
+                                    let plus_value = allowance
+                                        .go_plus_requests
+                                        .map(format_number)
+                                        .unwrap_or_else(|| "∞".to_string());
+                                    ui.horizontal(|ui| {
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            RichText::new(tr!(
+                                                "Go {} · Go Plus {} requêtes / 5 h",
+                                                go_value,
+                                                plus_value
+                                            ))
+                                            .size(9.5)
+                                            .color(pal().faint),
+                                        );
+                                        if let Some(go) = go_meter {
+                                            let remaining_go = allowance
+                                                .go_requests
+                                                .map(|estimate| {
+                                                    remaining_requests(estimate, &go.rolling)
+                                                })
+                                                .map(format_number)
+                                                .unwrap_or_else(|| "∞".to_string());
+                                            let remaining_plus = allowance
+                                                .go_plus_requests
+                                                .map(|estimate| {
+                                                    remaining_requests(estimate, &go.rolling)
+                                                })
+                                                .map(format_number)
+                                                .unwrap_or_else(|| "∞".to_string());
+                                            pill(
+                                                ui,
+                                                &tr!(
+                                                    "reste ~{} / {}",
+                                                    remaining_go,
+                                                    remaining_plus
+                                                ),
+                                                usage_color(
+                                                    go.rolling.remaining(),
+                                                    go.rolling.limited,
+                                                ),
+                                            );
+                                        }
+                                    });
+                                }
+                            }
                         }
                         if shown == 0 && !loading {
                             ui.label(
@@ -2673,13 +2882,174 @@ impl ManagerApp {
         if let Ok(mut shared) = self.shared.lock() {
             shared.language = language;
         }
+        if let Some(tray) = &self.tray {
+            tray.set_language();
+        }
         self.send(Command::SaveConfig);
+    }
+
+    fn update_tray(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        if !snap.tray_enabled {
+            self.tray = None;
+            self.tray_attempted = false;
+            return;
+        }
+        if self.tray.is_none() && !self.tray_attempted {
+            self.tray_attempted = true;
+            self.tray = crate::tray::Tray::new(ctx.clone());
+        }
+        if let Some(tray) = &mut self.tray {
+            tray.set_status(snap.total_waiting, snap.total_tracked);
+        }
+        let Some(action) = self.tray.as_ref().and_then(|tray| tray.poll()) else {
+            return;
+        };
+        match action {
+            crate::tray::TrayAction::Show => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            crate::tray::TrayAction::Quit => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    /// Détecte les transitions vers « action requise » et « terminée » pour
+    /// envoyer une notification de bureau unique par session.
+    fn check_notifications(&mut self, snap: &Snapshot, focused: bool) {
+        use std::collections::HashSet;
+
+        let mut waiting = HashSet::new();
+        let mut running = HashSet::new();
+        for env in &snap.environments {
+            for tracked in &env.tracked {
+                let key = (env.id.clone(), tracked.id.clone());
+                let actions = env
+                    .pending_permissions
+                    .get(&tracked.id)
+                    .copied()
+                    .unwrap_or(0)
+                    + env.pending_questions.get(&tracked.id).copied().unwrap_or(0);
+                if actions > 0 && !tracked.missing {
+                    waiting.insert(key);
+                } else if tracked.running {
+                    running.insert(key);
+                }
+            }
+        }
+
+        if !self.notifications_ready {
+            self.waiting_seen = waiting;
+            self.running_seen = running;
+            self.notifications_ready = true;
+            return;
+        }
+
+        let open_key = match &self.view {
+            View::Detail { env, id } => Some((env.clone(), id.clone())),
+            View::Dashboard => None,
+        };
+        let should_notify = |key: &(String, String)| !(focused && open_key.as_ref() == Some(key));
+
+        if snap.notifications {
+            let mut new_waiting: Vec<(String, String)> = waiting
+                .difference(&self.waiting_seen)
+                .filter(|key| should_notify(key))
+                .cloned()
+                .collect();
+            new_waiting.sort();
+            for key in new_waiting.iter().take(3) {
+                if let Some((env, tracked)) = find_tracked(snap, key) {
+                    self.notifier.send(
+                        tr!("Action requise : {}", truncate_chars(&tracked.title(), 80)),
+                        format!("{}\n{}", env.label, tr!("attend une réponse")),
+                    );
+                }
+            }
+            if new_waiting.len() > 3 {
+                self.notifier.send(
+                    tr!("{} sessions nécessitent une action", new_waiting.len()),
+                    tr!("Ouvre OpenCode Manager pour répondre."),
+                );
+            }
+
+            let mut finished: Vec<(String, String)> = self
+                .running_seen
+                .difference(&running)
+                .filter(|key| !waiting.contains(*key))
+                .filter(|key| should_notify(key))
+                .cloned()
+                .collect();
+            finished.sort();
+            for key in finished.iter().take(3) {
+                if let Some((env, tracked)) = find_tracked(snap, key) {
+                    let summary = if tracked.outcome.as_deref() == Some("failed") {
+                        tr!(
+                            "Session en échec : {}",
+                            truncate_chars(&tracked.title(), 80)
+                        )
+                    } else {
+                        tr!(
+                            "Session terminée : {}",
+                            truncate_chars(&tracked.title(), 80)
+                        )
+                    };
+                    self.notifier.send(summary, env.label.clone());
+                }
+            }
+        }
+
+        self.waiting_seen = waiting;
+        self.running_seen = running;
+    }
+
+    fn apply_notifications(&mut self, enabled: bool) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.notifications = enabled;
+        }
+        self.send(Command::SaveConfig);
+    }
+
+    fn apply_tray(&mut self, enabled: bool) {
+        if let Ok(mut shared) = self.shared.lock() {
+            shared.tray_enabled = enabled;
+        }
+        self.send(Command::SaveConfig);
+    }
+
+    /// Sauvegarde le brouillon de la session quittée et restaure celui de la
+    /// session ouverte. Appelé à chaque frame : les changements de vue faits
+    /// pendant le rendu sont ainsi pris en compte sans code spécial.
+    fn sync_draft(&mut self) {
+        let current = match &self.view {
+            View::Detail { env, id } => Some((env.clone(), id.clone())),
+            View::Dashboard => None,
+        };
+        if current == self.draft_session {
+            return;
+        }
+        if let Some(previous) = self.draft_session.take() {
+            if self.input.trim().is_empty() {
+                self.drafts.remove(&previous);
+            } else {
+                self.drafts.insert(previous, self.input.clone());
+            }
+        }
+        self.input = current
+            .as_ref()
+            .and_then(|key| self.drafts.get(key).cloned())
+            .unwrap_or_default();
+        self.draft_session = current;
     }
 
     fn settings_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let mut open = self.settings_open;
         let mut close = false;
         let mut language = snap.language;
+        let mut notifications = snap.notifications;
+        let mut tray_enabled = snap.tray_enabled;
         let mut add_env = false;
         let mut remove_env: Option<String> = None;
         let mut connect_env: Option<String> = None;
@@ -2854,6 +3224,79 @@ impl ManagerApp {
                         ui.separator();
                         ui.add_space(10.0);
 
+                        // --- Forfait --------------------------------------
+                        ui.label(
+                            RichText::new(tr!("Forfait OpenCode Go"))
+                                .size(11.0)
+                                .strong()
+                                .color(pal().faint),
+                        );
+                        ui.add_space(4.0);
+                        if let Some(usage) = snap.environments.iter().find_map(|env| env.usage.as_ref())
+                            && let Some(go) = &usage.go
+                        {
+                            ui.horizontal(|ui| {
+                                usage_chip(ui, tr!("5h"), &go.rolling);
+                                usage_chip(ui, tr!("7j"), &go.weekly);
+                                usage_chip(ui, tr!("30j"), &go.monthly);
+                            });
+                        } else {
+                            ui.label(
+                                RichText::new(tr!(
+                                    "Forfait indisponible pour l'instant. Connecte-toi à OpenCode Console pour afficher les quotas 5 h / hebdomadaire / mensuel."
+                                ))
+                                .size(10.0)
+                                .color(pal().muted),
+                            );
+                            if let Some(err) =
+                                snap.environments.iter().find_map(|env| env.usage_error.as_ref())
+                            {
+                                ui.label(RichText::new(err).size(9.5).color(pal().red));
+                            }
+                        }
+                        if ui
+                            .add(Button::new(RichText::new(tr!("Ouvrir le suivi du forfait")).size(11.5)))
+                            .clicked()
+                        {
+                            self.usage_open = true;
+                        }
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(10.0);
+
+                        // --- Notifications --------------------------------
+                        ui.label(
+                            RichText::new(tr!("Notifications"))
+                                .size(11.0)
+                                .strong()
+                                .color(pal().faint),
+                        );
+                        ui.add_space(6.0);
+                        ui.checkbox(
+                            &mut notifications,
+                            tr!("Notifications de bureau (question, permission, fin de session)"),
+                        );
+                        ui.checkbox(
+                            &mut tray_enabled,
+                            tr!("Icône dans la barre système"),
+                        );
+                        if ui
+                            .add(Button::new(
+                                RichText::new(tr!("Tester les notifications")).size(11.0),
+                            ))
+                            .clicked()
+                        {
+                            self.notifier.send(
+                                tr!("OpenCode Manager"),
+                                tr!("Ceci est une notification de test."),
+                            );
+                        }
+
+                        ui.add_space(12.0);
+                        ui.separator();
+                        ui.add_space(10.0);
+
                         // --- Langue ----------------------------------------
                         ui.label(
                             RichText::new(tr!("Langue"))
@@ -2974,6 +3417,12 @@ impl ManagerApp {
 
         if language != snap.language {
             self.apply_language(language);
+        }
+        if notifications != snap.notifications {
+            self.apply_notifications(notifications);
+        }
+        if tray_enabled != snap.tray_enabled {
+            self.apply_tray(tray_enabled);
         }
         if let Some(env) = connect_env {
             self.send(Command::ConnectEnvironment(env));
@@ -3188,6 +3637,173 @@ impl ManagerApp {
     // -----------------------------------------------------------------------
     // Confirmation de fin de suivi
     // -----------------------------------------------------------------------
+
+    fn usage_label(&self, snap: &Snapshot) -> String {
+        let go = snap
+            .environments
+            .iter()
+            .find_map(|env| env.usage.as_ref().and_then(|usage| usage.go.as_ref()));
+        match go {
+            Some(go) => tr!(
+                "Forfait 5h {:.0}% · 7j {:.0}% · 30j {:.0}%",
+                go.rolling.remaining(),
+                go.weekly.remaining(),
+                go.monthly.remaining()
+            ),
+            None if snap.environments.iter().any(|env| env.usage_loading) => {
+                tr!("Forfait…").to_string()
+            }
+            None if snap
+                .environments
+                .iter()
+                .any(|env| env.usage_error.is_some()) =>
+            {
+                tr!("Forfait !").to_string()
+            }
+            None => tr!("Forfait").to_string(),
+        }
+    }
+
+    fn usage_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
+        let mut open = self.usage_open;
+        let mut refresh: Option<String> = None;
+
+        egui::Window::new(tr!("Forfait OpenCode Go"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(true)
+            .default_width(620.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(pal().panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16))
+                    .stroke(Stroke::new(1.0, pal().border)),
+            )
+            .show(ctx, |ui| {
+                ui.label(
+                    RichText::new(tr!(
+                        "Quotas OpenCode Go sur les fenêtres 5 h, hebdomadaire et mensuelle. Le pourcentage affiché est le reste disponible."
+                    ))
+                    .size(11.0)
+                    .color(pal().muted),
+                );
+                ui.add_space(8.0);
+                ScrollArea::vertical()
+                    .id_salt("usage_scroll")
+                    .max_height(520.0)
+                    .show(ui, |ui| {
+                        for env in &snap.environments {
+                            let usage = env.usage.as_ref();
+                            Frame::new()
+                                .fill(pal().bg)
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(12, 10))
+                                .stroke(Stroke::new(1.0, pal().border))
+                                .show(ui, |ui| {
+                                    ui.set_width(ui.available_width());
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(&env.label)
+                                                .size(13.5)
+                                                .strong()
+                                                .color(pal().text),
+                                        );
+                                        pill(
+                                            ui,
+                                            if env.is_local { tr!("LOCAL") } else { tr!("SSH") },
+                                            if env.is_local { pal().accent } else { pal().muted },
+                                        );
+                                        if let Some(usage) = usage
+                                            && let Some(name) = &usage.workspace_name
+                                        {
+                                            ui.label(
+                                                RichText::new(name).size(10.0).color(pal().faint),
+                                            );
+                                        }
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add(Button::new(
+                                                        RichText::new(tr!("Actualiser")).size(11.0),
+                                                    ))
+                                                    .clicked()
+                                                {
+                                                    refresh = Some(env.id.clone());
+                                                }
+                                                if env.usage_loading {
+                                                    ui.spinner();
+                                                }
+                                            },
+                                        );
+                                    });
+
+                                    if let Some(usage) = usage
+                                        && let Some(go) = &usage.go
+                                    {
+                                        usage_meter_row(ui, tr!("5 heures"), &go.rolling, snap.now);
+                                        usage_meter_row(ui, tr!("Hebdomadaire"), &go.weekly, snap.now);
+                                        usage_meter_row(ui, tr!("Mensuel"), &go.monthly, snap.now);
+                                        ui.add_space(3.0);
+                                        ui.horizontal(|ui| {
+                                            if let Some(url) = &usage.usage_url {
+                                                ui.hyperlink_to(
+                                                    tr!("Ouvrir le suivi sur opencode.ai"),
+                                                    url,
+                                                );
+                                            } else {
+                                                ui.hyperlink_to(
+                                                    tr!("Voir les forfaits OpenCode Go"),
+                                                    "https://opencode.ai/go",
+                                                );
+                                            }
+                                            if env.usage_updated > 0 {
+                                                ui.label(
+                                                    RichText::new(tr!(
+                                                        "actualisé {}",
+                                                        format_ago(env.usage_updated, snap.now)
+                                                    ))
+                                                    .size(9.5)
+                                                    .color(pal().faint),
+                                                );
+                                            }
+                                        });
+                                    } else if env.usage_loading {
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label(
+                                                RichText::new(tr!("Chargement du forfait…"))
+                                                    .size(11.0)
+                                                    .color(pal().muted),
+                                            );
+                                        });
+                                    } else {
+                                        ui.label(
+                                            RichText::new(tr!(
+                                                "Forfait indisponible : connecte-toi à OpenCode Console (ou ta clé OpenCode Go a peut-être expiré)."
+                                            ))
+                                            .size(10.5)
+                                            .color(pal().amber),
+                                        );
+                                    }
+                                    if let Some(err) = &env.usage_error {
+                                        ui.label(
+                                            RichText::new(err).size(10.0).color(pal().red),
+                                        );
+                                    }
+                                });
+                            ui.add_space(8.0);
+                        }
+                    });
+            });
+
+        if let Some(env) = refresh {
+            self.send(Command::RefreshUsage(env));
+        }
+        self.usage_open = open;
+    }
 
     fn rename_dialog(&mut self, ctx: &egui::Context) {
         let Some(target) = self.rename.clone() else {
@@ -3416,6 +4032,79 @@ impl ManagerApp {
 // ---------------------------------------------------------------------------
 // Composants et helpers
 // ---------------------------------------------------------------------------
+
+fn usage_color(remaining: f32, limited: bool) -> Color32 {
+    if limited || remaining <= 10.0 {
+        pal().red
+    } else if remaining <= 30.0 {
+        pal().amber
+    } else {
+        pal().green
+    }
+}
+
+fn usage_chip(ui: &mut Ui, label: &str, meter: &UsageMeter) {
+    let remaining = meter.remaining();
+    let color = usage_color(remaining, meter.limited);
+    pill(ui, &format!("{label} {remaining:.0}%"), color);
+}
+
+fn usage_meter_row(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64) {
+    let remaining = meter.remaining();
+    let color = usage_color(remaining, meter.limited);
+    ui.add_space(5.0);
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [104.0, 16.0],
+            Label::new(RichText::new(label).size(11.0).strong().color(pal().text)),
+        );
+        let bar_width = (ui.available_width() - 96.0).max(80.0);
+        let (rect, _) = ui.allocate_exact_size(vec2(bar_width, 8.0), Sense::hover());
+        ui.painter()
+            .rect_filled(rect, CornerRadius::same(4), pal().border);
+        if remaining > 0.0 {
+            let filled = Rect::from_min_size(
+                rect.min,
+                vec2(rect.width() * remaining / 100.0, rect.height()),
+            );
+            ui.painter()
+                .rect_filled(filled, CornerRadius::same(4), color);
+        }
+        ui.label(
+            RichText::new(format!("{remaining:.0}%"))
+                .size(11.0)
+                .strong()
+                .color(color),
+        );
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new(tr!("utilisé {:.0}%", meter.percent))
+                .size(9.5)
+                .color(pal().faint),
+        );
+        if meter.limited {
+            pill(ui, tr!("LIMITE ATTEINTE"), pal().red);
+        }
+        if let Some(reset) = meter.resets_at {
+            let text = if reset > now {
+                tr!("réinitialisation dans {}", format_duration(reset - now))
+            } else {
+                tr!("réinitialisation imminente").to_string()
+            };
+            ui.label(RichText::new(text).size(9.5).color(pal().faint));
+        }
+    });
+}
+
+fn find_tracked<'a>(
+    snap: &'a Snapshot,
+    key: &(String, String),
+) -> Option<(&'a EnvSnapshot, &'a Tracked)> {
+    let env = snap.env(&key.0)?;
+    let tracked = env.tracked.iter().find(|tracked| tracked.id == key.1)?;
+    Some((env, tracked))
+}
 
 fn remote_form(ui: &mut Ui, remote: &mut RemoteConfig) {
     ui.add_space(6.0);
@@ -4306,8 +4995,48 @@ mod tests {
             rename: None,
             rename_input: String::new(),
             rename_focus: false,
+            drafts: std::collections::HashMap::new(),
+            draft_session: None,
+            notifier: crate::notify::Notifier::start(),
+            tray: None,
+            tray_attempted: false,
+            waiting_seen: std::collections::HashSet::new(),
+            running_seen: std::collections::HashSet::new(),
+            notifications_ready: false,
+            usage_open: false,
         };
         (app, rx)
+    }
+
+    #[test]
+    fn drafts_are_kept_per_session() {
+        let (mut app, _rx) = test_app();
+        app.view = View::Detail {
+            env: "local".into(),
+            id: "ses_a".into(),
+        };
+        app.sync_draft();
+        app.input = "brouillon A".into();
+
+        app.view = View::Detail {
+            env: "local".into(),
+            id: "ses_b".into(),
+        };
+        app.sync_draft();
+        assert!(app.input.is_empty());
+
+        app.input = "brouillon B".into();
+        app.view = View::Detail {
+            env: "local".into(),
+            id: "ses_a".into(),
+        };
+        app.sync_draft();
+        assert_eq!(app.input, "brouillon A");
+
+        app.view = View::Dashboard;
+        app.sync_draft();
+        assert!(app.input.is_empty());
+        assert_eq!(app.drafts.len(), 2);
     }
 
     #[test]

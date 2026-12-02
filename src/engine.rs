@@ -61,6 +61,7 @@ pub enum Command {
         form_id: String,
     },
     RefreshModels(String),
+    RefreshUsage(String),
     ListDir {
         env: String,
         path: String,
@@ -94,6 +95,7 @@ struct EnvRuntime {
     sse: Option<JoinHandle<()>>,
     last_connect_attempt: Instant,
     catalog_last: Instant,
+    usage_last: Instant,
     tick_count: u64,
     attempt: u64,
     generation: u64,
@@ -118,6 +120,7 @@ impl EnvRuntime {
             sse: None,
             last_connect_attempt: now - Duration::from_secs(30),
             catalog_last: now - Duration::from_secs(60),
+            usage_last: now - Duration::from_secs(300),
             tick_count: 0,
             attempt: 0,
             generation: 0,
@@ -163,6 +166,8 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                     sh.language = cfg.language.unwrap_or_default();
                     sh.last_sessions = cfg.last_sessions;
                     sh.theme_override = cfg.theme_override;
+                    sh.notifications = cfg.notifications.unwrap_or(true);
+                    sh.tray_enabled = cfg.tray.unwrap_or(true);
                     for env in &environments {
                         sh.add_environment(env.clone());
                     }
@@ -444,6 +449,11 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                         load_models(&api, &shared, &env_id).await;
                                     }
                                 }
+                                Command::RefreshUsage(env_id) => {
+                                    if let Some(api) = api_for(&runtimes, &env_id) {
+                                        load_usage(&api, &shared, &env_id).await;
+                                    }
+                                }
                                 Command::ListDir { env, path } => {
                                     if let Some(api) = api_for(&runtimes, &env) {
                                         list_dir(&api, &shared, &env, &path).await;
@@ -639,7 +649,9 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                 load_models(&api, &shared, &env_id).await;
                                 let _ = refresh_tracked(&api, &shared, &env_id, true).await;
                                 refresh_catalog(&api, &shared, &env_id).await;
+                                load_usage(&api, &shared, &env_id).await;
                                 runtime.catalog_last = Instant::now();
+                                runtime.usage_last = Instant::now();
                             }
                         }
 
@@ -713,6 +725,10 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                 }
                                 if runtime.tick_count.is_multiple_of(30) {
                                     load_models(&api, &shared, &config.id).await;
+                                }
+                                if runtime.usage_last.elapsed() > Duration::from_secs(300) {
+                                    load_usage(&api, &shared, &config.id).await;
+                                    runtime.usage_last = Instant::now();
                                 }
                             }
                         }
@@ -955,6 +971,8 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
         language,
         environments,
         theme_override,
+        notifications,
+        tray,
     ) = {
         let sh = shared.lock().unwrap();
         (
@@ -971,6 +989,8 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
                 .map(|env| env.config.clone())
                 .collect(),
             sh.theme_override.clone(),
+            sh.notifications,
+            sh.tray_enabled,
         )
     };
     let cfg = config::Config {
@@ -983,6 +1003,8 @@ fn persist(shared: &Arc<Mutex<Shared>>) {
         connection: None,
         last_remote: None,
         theme_override,
+        notifications: Some(notifications),
+        tray: Some(tray),
     };
     config::save(&cfg);
 }
@@ -1028,6 +1050,56 @@ async fn load_models(api: &Api, shared: &Arc<Mutex<Shared>>, env_id: &str) {
         && let Some(env) = sh.environment_mut(env_id)
     {
         env.default_model = default;
+    }
+}
+
+async fn load_usage(api: &Api, shared: &Arc<Mutex<Shared>>, env_id: &str) {
+    {
+        let mut sh = shared.lock().unwrap();
+        if let Some(env) = sh.environment_mut(env_id) {
+            env.usage_loading = true;
+        }
+    }
+    let direct = if env_id == "local" {
+        crate::usage::fetch_direct().await
+    } else {
+        Ok(None)
+    };
+    let result = match direct {
+        Ok(Some(limits)) => Ok(Some(limits)),
+        other => {
+            let local = api.usage_limits().await;
+            match local {
+                Ok(Some(limits)) => Ok(Some(limits)),
+                Ok(None) => match other {
+                    Err(err) => Err(crate::api::ApiError {
+                        status: None,
+                        message: err,
+                    }),
+                    _ => Ok(None),
+                },
+                Err(err) => Err(err),
+            }
+        }
+    };
+    let mut sh = shared.lock().unwrap();
+    let Some(env) = sh.environment_mut(env_id) else {
+        return;
+    };
+    env.usage_loading = false;
+    match result {
+        Ok(limits) => {
+            env.usage = limits;
+            env.usage_error = None;
+            env.usage_updated = now_ms();
+        }
+        Err(err) if err.status == Some(404) => {
+            env.usage = None;
+            env.usage_error = None;
+        }
+        Err(err) => {
+            env.usage_error = Some(err.to_string());
+        }
     }
 }
 

@@ -31,6 +31,10 @@ pub struct Config {
     pub last_sessions: HashMap<String, String>,
     #[serde(default)]
     pub theme_override: Option<String>,
+    #[serde(default)]
+    pub notifications: Option<bool>,
+    #[serde(default)]
+    pub tray: Option<bool>,
 }
 
 pub fn config_dir() -> PathBuf {

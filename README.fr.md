@@ -1,5 +1,9 @@
 # OpenCode Manager
 
+[![CI](https://github.com/madpowah/opencode-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/madpowah/opencode-manager/actions/workflows/ci.yml)
+[![Release](https://github.com/madpowah/opencode-manager/actions/workflows/release.yml/badge.svg)](https://github.com/madpowah/opencode-manager/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 [English](README.md) · **Français**
 
 Un tableau de bord desktop **100 % Rust** (egui/eframe) pour suivre et piloter
@@ -63,6 +67,13 @@ interrompre la session.
   formulaire s'affiche directement dans la session (choix simple, choix
   multiple, réponse libre) avec **Répondre** et **Refuser**. La carte passe en
   « action requise » et la session ne reste plus bloquée sans retour visuel.
+- **Notifications et tray** : notification quand une session attend une
+  réponse, une permission ou se termine, avec une icône de barre système et le
+  compteur de sessions en attente.
+- **Brouillons par session** : chaque session garde son message non envoyé ;
+  changer de session ne mélange plus les textes.
+- **Forfait OpenCode Go** : quotas restants 5 h, hebdomadaire et mensuel, et
+  estimation du nombre de requêtes par modèle dans le sélecteur.
 - **Français / English** : interface bilingue avec un bouton **Paramètres**
   (d'autres options y seront ajoutées).
 - **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
@@ -220,6 +231,34 @@ du champ de message :
 
 Si la question vient d'un sous-agent, la session parente passe aussi en action
 requise ; ouvre le sous-agent depuis le panneau de droite pour y répondre.
+
+### Forfait OpenCode Go et estimations par modèle
+
+Le bouton **Forfait** de la barre supérieure ouvre la fenêtre des quotas. Elle
+affiche, pour chaque environnement, le pourcentage restant sur les fenêtres
+**5 h**, **hebdomadaire** et **mensuelle**, l'heure de réinitialisation et un
+lien vers OpenCode Console.
+
+Pour l'environnement local, l'app interroge d'abord l'endpoint public des
+quotas Go avec la clé trouvée dans `account.json` / `auth.json`, puis retombe
+sur l'API locale d'OpenCode. Une clé Go valide suffit donc ; une clé expirée est
+signalée explicitement.
+
+Le sélecteur de modèles est regroupé **par provider**. Pour les modèles
+`opencode-go`, chaque ligne affiche l'estimation du nombre de requêtes sur 5 h
+pour **Go** et **Go Plus**, et, quand les quotas sont disponibles, le nombre
+approximatif restant. Le tableau est intégré depuis
+<https://opencode.ai/go> (relevé du 2026-12-02).
+
+### Notifications, tray et brouillons
+
+- **Paramètres** contient des cases pour les notifications de bureau et
+  l'icône de barre système.
+- Une notification est envoyée quand une session passe en *action requise* ou
+  se termine.
+- Chaque session garde son brouillon ; la carte affiche un badge **BROUILLON**.
+- Sur WSL ou sans hôte de notification/tray, l'app continue de fonctionner et
+  ignore simplement la notification.
 
 ### Changer de modèle
 

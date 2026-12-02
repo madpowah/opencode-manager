@@ -1,6 +1,6 @@
 [package]
 name = "opencode-manager"
-version = "0.7.0"
+version = "0.8.0"
 edition = "2024"
 description = "Desktop dashboard to monitor and drive multiple OpenCode sessions, local or remote over SSH"
 repository = "https://github.com/madpowah/opencode-manager"
@@ -14,6 +14,7 @@ egui_extras = { version = "0.37", default-features = false, features = ["image",
 egui_commonmark_backend = "0.26"
 egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark", "better_syntax_highlighting", "load-images", "fetch"] }
 futures-util = "0.3"
+notify-rust = "4.19"
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "query", "rustls"] }
 russh = { version = "0.65", default-features = false, features = ["ring", "rsa"] }
 russh-sftp = "4.0.0"
@@ -27,3 +28,9 @@ lto = "thin"
 
 [patch.crates-io]
 egui_commonmark_backend = { path = "vendor/egui_commonmark_backend" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+tray-icon = { version = "0.27", default-features = false, features = ["ksni"] }
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+tray-icon = { version = "0.27", default-features = false }

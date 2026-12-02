@@ -9,6 +9,7 @@ use serde_json::Value;
 use crate::i18n::Language;
 use crate::model::{
     FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, QuestionForm, SessionInfo,
+    UsageLimits,
 };
 use crate::remote::EnvironmentConfig;
 
@@ -146,6 +147,10 @@ pub struct EnvironmentState {
     pub last_sync: i64,
     pub live: bool,
     pub service_url: String,
+    pub usage: Option<UsageLimits>,
+    pub usage_loading: bool,
+    pub usage_error: Option<String>,
+    pub usage_updated: i64,
 }
 
 #[derive(Default)]
@@ -168,6 +173,8 @@ pub struct Shared {
     pub last_sessions: HashMap<String, String>,
     pub theme_override: Option<String>,
     pub language: Language,
+    pub notifications: bool,
+    pub tray_enabled: bool,
 }
 
 pub struct TrackedFetch {

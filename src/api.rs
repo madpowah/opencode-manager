@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::model::{
     FsEntry, FsListing, ModelInfo, ModelRef, PermissionReq, QuestionForm, SessionInfo, Tokens,
+    UsageLimits,
 };
 
 const DEFAULT_USER: &str = "opencode";
@@ -324,6 +325,11 @@ impl Api {
         Ok(Value::Null)
     }
 
+    pub async fn usage_limits(&self) -> ApiResult<Option<UsageLimits>> {
+        let value = self.get("/api/experimental/usage/limits", &[]).await?;
+        Ok(UsageLimits::from_value(&value["data"]))
+    }
+
     pub async fn list_models(&self) -> ApiResult<Vec<ModelInfo>> {
         let value = self.get("/api/model", &[]).await?;
         let mut models: Vec<ModelInfo> = value["data"]
@@ -337,10 +343,10 @@ impl Api {
             })
             .unwrap_or_default();
         models.sort_by(|a, b| {
-            a.name
+            a.provider_id
                 .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.provider_id.cmp(&b.provider_id))
+                .cmp(&b.provider_id.to_lowercase())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 .then_with(|| a.id.cmp(&b.id))
         });
         Ok(models)

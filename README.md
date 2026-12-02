@@ -1,5 +1,9 @@
 # OpenCode Manager
 
+[![CI](https://github.com/madpowah/opencode-manager/actions/workflows/ci.yml/badge.svg)](https://github.com/madpowah/opencode-manager/actions/workflows/ci.yml)
+[![Release](https://github.com/madpowah/opencode-manager/actions/workflows/release.yml/badge.svg)](https://github.com/madpowah/opencode-manager/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 **English** · [Français](README.fr.md)
 
 A **100% Rust** desktop dashboard (egui/eframe) to monitor and drive multiple
@@ -58,6 +62,13 @@ a session at any time without interrupting it.
   directly in the session (single choice, multiple choice, free answer) with
   **Answer** and **Decline**. The card turns "action required" so the session
   is no longer blocked without feedback.
+- **Desktop notifications and tray**: the app notifies you when a session
+  needs an answer, a permission or finishes, and exposes a system-tray icon
+  with the waiting count.
+- **Per-session drafts**: each session keeps its own unsent message; switching
+  sessions no longer leaks text into the wrong conversation.
+- **OpenCode Go plan**: 5-hour, weekly and monthly remaining quotas, plus
+  per-model estimated requests in the model picker.
 - **French / English UI**: language switch in the **Settings** dialog, with
   more options to come.
 - **Diagnostic mode**: `--probe` prints connection and API status without
@@ -207,6 +218,30 @@ message box:
 
 If the question comes from a subagent, the parent session also shows as action
 required; open the subagent from the right panel to answer it.
+
+### OpenCode Go quotas and model estimates
+
+The **Plan** button in the top bar opens the quota window. It shows, for each
+environment, the remaining percentage on the **5-hour**, **weekly** and
+**monthly** windows, the reset time, and a link to OpenCode Console.
+
+For the local environment, the app first calls the public Go usage endpoint
+with the OpenCode Go key found in `account.json` / `auth.json`, then falls back
+to the local OpenCode API. This means a valid Go API key is enough; an expired
+key is reported explicitly.
+
+The model picker is grouped **by provider**. For `opencode-go` models, each row
+shows the estimated number of requests over 5 hours for **Go** and **Go Plus**,
+and, when usage is available, the approximate number remaining. The estimate
+table is embedded from <https://opencode.ai/go> (fetched 2026-12-02).
+
+### Notifications, tray and drafts
+
+- **Settings** has toggles for desktop notifications and the system tray icon.
+- Notifications are sent when a session moves to *action required* or finishes.
+- Each session keeps its own draft; the card shows a **DRAFT** badge.
+- On WSL or a session without a notification/tray host, the app keeps working
+  and simply skips the notification.
 
 ### Change model
 
