@@ -713,7 +713,9 @@ impl ManagerApp {
                             .clicked()
                         {
                             self.usage_open = true;
-                            self.send(Command::RefreshAll);
+                            for env in &snap.environments {
+                                self.send(Command::RefreshUsage(env.id.clone()));
+                            }
                         }
                     });
                 });

@@ -15,56 +15,83 @@ use crate::model::UsageLimits;
 const ENDPOINT: &str = "https://opencode.ai/inference/go/v1/usage";
 
 pub async fn fetch_direct() -> Result<Option<UsageLimits>, String> {
-    let Some(key) = find_go_key() else {
+    let keys = find_go_keys();
+    if keys.is_empty() {
         return Ok(None);
-    };
+    }
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(12))
         .build()
         .map_err(|err| err.to_string())?;
-    let response = client
-        .get(ENDPOINT)
-        .bearer_auth(key)
-        .header(
-            reqwest::header::USER_AGENT,
-            format!("opencode-manager/{}", env!("CARGO_PKG_VERSION")),
-        )
-        .header(reqwest::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|err| err.to_string())?;
-    let status = response.status();
-    let body = response.text().await.map_err(|err| err.to_string())?;
-    if status == reqwest::StatusCode::UNAUTHORIZED {
-        return Err(crate::tr!(
-            "Clé OpenCode Go expirée ou invalide. Crée une nouvelle clé dans OpenCode Console."
-        )
-        .to_string());
+
+    let mut last_error = None;
+    for key in keys {
+        let response = match client
+            .get(ENDPOINT)
+            .bearer_auth(&key)
+            .header(
+                reqwest::header::USER_AGENT,
+                format!("opencode-manager/{}", env!("CARGO_PKG_VERSION")),
+            )
+            .header(reqwest::header::ACCEPT, "application/json")
+            .send()
+            .await
+        {
+            Ok(response) => response,
+            Err(err) => return Err(err.to_string()),
+        };
+        let status = response.status();
+        let body = response.text().await.map_err(|err| err.to_string())?;
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            last_error = Some(
+                crate::tr!(
+                    "Clé OpenCode Go expirée ou invalide. Crée une nouvelle clé dans OpenCode Console."
+                )
+                .to_string(),
+            );
+            continue;
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            last_error =
+                Some(crate::tr!("Aucun abonnement OpenCode Go actif pour cette clé.").to_string());
+            continue;
+        }
+        if !status.is_success() {
+            last_error = Some(format!("HTTP {status}: {}", truncate(&body, 200)));
+            continue;
+        }
+        let value: Value = match serde_json::from_str(&body) {
+            Ok(value) => value,
+            Err(err) => {
+                last_error = Some(err.to_string());
+                continue;
+            }
+        };
+        if let Some(limits) = UsageLimits::from_direct_value(&value) {
+            return Ok(Some(limits));
+        }
+        last_error = Some("Réponse de quotas OpenCode Go invalide.".to_string());
     }
-    if status == reqwest::StatusCode::FORBIDDEN {
-        return Err(crate::tr!("Aucun abonnement OpenCode Go actif pour cette clé.").to_string());
-    }
-    if !status.is_success() {
-        return Err(format!("HTTP {status}: {}", truncate(&body, 200)));
-    }
-    let value: Value = serde_json::from_str(&body).map_err(|err| err.to_string())?;
-    Ok(UsageLimits::from_direct_value(&value))
+    Err(last_error.unwrap_or_else(|| "Forfait OpenCode Go indisponible.".to_string()))
 }
 
-fn find_go_key() -> Option<String> {
+fn find_go_keys() -> Vec<String> {
+    let mut keys = Vec::new();
     if let Ok(key) = std::env::var("OPENCODE_GO_API_KEY")
         && !key.trim().is_empty()
     {
-        return Some(key);
+        keys.push(key.trim().to_string());
     }
     let base = data_dir();
     for path in [base.join("account.json"), base.join("auth.json")] {
-        if let Some(key) = key_from_file(&path) {
-            return Some(key);
+        for key in keys_from_file(&path) {
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
         }
     }
-    None
+    keys
 }
 
 fn data_dir() -> PathBuf {
@@ -79,9 +106,14 @@ fn data_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn key_from_file(path: &std::path::Path) -> Option<String> {
-    let raw = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&raw).ok()?;
+fn keys_from_file(path: &std::path::Path) -> Vec<String> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&raw) else {
+        return Vec::new();
+    };
+    let mut keys = Vec::new();
 
     // account.json : accounts + active par service.
     if let Some(accounts) = value["accounts"].as_object() {
@@ -91,7 +123,7 @@ fn key_from_file(path: &std::path::Path) -> Option<String> {
                 && let Some(account) = accounts.get(id)
                 && let Some(key) = credential_key(&account["credential"])
             {
-                return Some(key);
+                keys.push(key);
             }
         }
         for account in accounts.values() {
@@ -100,7 +132,7 @@ fn key_from_file(path: &std::path::Path) -> Option<String> {
                 Some("opencode-go") | Some("opencode")
             ) && let Some(key) = credential_key(&account["credential"])
             {
-                return Some(key);
+                keys.push(key);
             }
         }
     }
@@ -108,10 +140,10 @@ fn key_from_file(path: &std::path::Path) -> Option<String> {
     // auth.json : { "opencode-go": { "type": "api", "key": "..." } }
     for service in ["opencode-go", "opencode"] {
         if let Some(key) = credential_key(&value[service]) {
-            return Some(key);
+            keys.push(key);
         }
     }
-    None
+    keys
 }
 
 fn credential_key(value: &Value) -> Option<String> {

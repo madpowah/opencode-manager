@@ -122,6 +122,8 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("Limite mensuelle : Go {} · Go Plus {}", "Monthly limit: Go {} · Go Plus {}"),
         ("Clé OpenCode Go expirée ou invalide. Crée une nouvelle clé dans OpenCode Console.", "OpenCode Go key expired or invalid. Create a new key in OpenCode Console."),
         ("Aucun abonnement OpenCode Go actif pour cette clé.", "No active OpenCode Go subscription for this key."),
+        ("Réponse de quotas OpenCode Go invalide.", "Invalid OpenCode Go usage response."),
+        ("Forfait OpenCode Go indisponible.", "OpenCode Go plan unavailable."),
         ("Go {} · Go Plus {} requêtes / 5 h", "Go {} · Go Plus {} requests / 5h"),
         ("reste ~{} / {}", "left ~{} / {}"),
         ("BROUILLON", "DRAFT"),
