@@ -240,9 +240,11 @@ affiche, pour chaque environnement, le pourcentage restant sur les fenêtres
 lien vers OpenCode Console.
 
 Pour l'environnement local, l'app interroge d'abord l'endpoint public des
-quotas Go avec la clé trouvée dans `account.json` / `auth.json`, puis retombe
-sur l'API locale d'OpenCode. Une clé Go valide suffit donc ; une clé expirée est
-signalée explicitement.
+quotas Go avec la clé OpenCode Go active stockée dans la base SQLite d'OpenCode
+v2 (table `credential`, `active = 1`). Elle retombe ensuite sur `account.json` /
+`auth.json`, puis sur l'API locale d'OpenCode. C'est la clé réellement utilisée
+par OpenCode, donc une ancienne clé expirée dans `auth.json` ne masque plus ton
+forfait. Une clé expirée est signalée explicitement.
 
 Le sélecteur de modèles est regroupé **par provider**. Pour les modèles
 `opencode-go`, chaque ligne affiche l'estimation du nombre de requêtes sur 5 h

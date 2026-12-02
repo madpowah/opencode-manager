@@ -5,7 +5,7 @@
 //! `/inference/go/v1/usage`, donc on l'utilise en priorité pour l'environnement
 //! local, puis on retombe sur l'API locale.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -84,6 +84,11 @@ fn find_go_keys() -> Vec<String> {
         keys.push(key.trim().to_string());
     }
     let base = data_dir();
+    for key in keys_from_db(&base.join("opencode.db")) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
     for path in [base.join("account.json"), base.join("auth.json")] {
         for key in keys_from_file(&path) {
             if !keys.contains(&key) {
@@ -94,15 +99,56 @@ fn find_go_keys() -> Vec<String> {
     keys
 }
 
+/// Les clés actives sont stockées dans la base SQLite d'OpenCode (v2+).
+/// `auth.json`/`account.json` peuvent contenir une ancienne clé expirée.
+fn keys_from_db(path: &Path) -> Vec<String> {
+    use rusqlite::{Connection, OpenFlags};
+
+    let Ok(connection) = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return Vec::new();
+    };
+    let _ = connection.busy_timeout(Duration::from_millis(500));
+    let mut keys = Vec::new();
+
+    if let Ok(mut statement) = connection.prepare(
+        "SELECT value FROM credential          WHERE coalesce(active, 0) = 1            AND integration_id IN ('opencode-go', 'opencode')          ORDER BY CASE integration_id WHEN 'opencode-go' THEN 0 ELSE 1 END",
+    ) && let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0))
+    {
+        for value in rows.flatten() {
+            if let Ok(value) = serde_json::from_str::<Value>(&value)
+                && let Some(key) = credential_key(&value)
+            {
+                keys.push(key);
+            }
+        }
+    }
+
+    if let Ok(mut statement) = connection.prepare(
+        "SELECT access_token FROM account          WHERE id = (SELECT active_account_id FROM account_state LIMIT 1)            AND access_token <> ''",
+    ) && let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0))
+    {
+        keys.extend(rows.flatten().filter(|key| !key.trim().is_empty()));
+    }
+
+    if let Ok(mut statement) = connection.prepare(
+        "SELECT access_token FROM control_account          WHERE active = 1 AND access_token <> ''",
+    ) && let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0))
+    {
+        keys.extend(rows.flatten().filter(|key| !key.trim().is_empty()));
+    }
+
+    keys
+}
+
 fn data_dir() -> PathBuf {
     if let Some(dir) = std::env::var_os("OPENCODE_DATA_DIR") {
         return PathBuf::from(dir);
     }
-    if let Some(dir) = std::env::var_os("XDG_DATA_HOME") {
-        return PathBuf::from(dir).join("opencode");
-    }
-    std::env::var_os("HOME")
-        .map(|home| PathBuf::from(home).join(".local/share/opencode"))
+    dirs::data_dir()
+        .map(|dir| dir.join("opencode"))
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
@@ -161,4 +207,57 @@ fn truncate(text: &str, max: usize) -> String {
         return text.to_string();
     }
     text.chars().take(max).collect::<String>() + "…"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_active_key_from_opencode_database() {
+        let path = std::env::temp_dir().join(format!(
+            "opencode-manager-usage-{}-{}.db",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0)
+        ));
+        {
+            let connection = rusqlite::Connection::open(&path).expect("db");
+            connection
+                .execute_batch(
+                    "CREATE TABLE credential (
+                        id TEXT PRIMARY KEY,
+                        integration_id TEXT,
+                        label TEXT NOT NULL,
+                        value TEXT NOT NULL,
+                        connector_id TEXT,
+                        method_id TEXT,
+                        active INTEGER,
+                        time_created INTEGER NOT NULL,
+                        time_updated INTEGER NOT NULL
+                    );",
+                )
+                .expect("schema");
+            connection
+                .execute(
+                    "INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
+                     VALUES ('old', 'opencode-go', 'API key', '{\"type\":\"key\",\"key\":\"expired\"}', 0, 0, 0)",
+                    [],
+                )
+                .expect("old credential");
+            connection
+                .execute(
+                    "INSERT INTO credential (id, integration_id, label, value, active, time_created, time_updated)
+                     VALUES ('new', 'opencode-go', 'OpenCode Go', '{\"type\":\"key\",\"key\":\"oc_sk_valid\"}', 1, 0, 0)",
+                    [],
+                )
+                .expect("active credential");
+        }
+
+        let keys = keys_from_db(&path);
+        assert_eq!(keys, vec!["oc_sk_valid".to_string()]);
+        let _ = std::fs::remove_file(path);
+    }
 }
