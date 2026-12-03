@@ -17,7 +17,7 @@ use crate::config;
 use crate::model::{
     ModelMeta, ModelRef, PermissionReq, QuestionForm, Tokens, context_from_messages, now_ms,
 };
-use crate::remote::EnvironmentConfig;
+use crate::remote::{EnvironmentConfig, RemoteShell};
 use crate::state::{Detail, DetailFetch, Shared, TrackedFetch};
 
 pub enum Command {
@@ -93,6 +93,7 @@ struct EnvRuntime {
     api: Option<Api>,
     tunnel: Option<JoinHandle<()>>,
     sse: Option<JoinHandle<()>>,
+    shell: Option<RemoteShell>,
     last_connect_attempt: Instant,
     catalog_last: Instant,
     usage_last: Instant,
@@ -107,6 +108,7 @@ struct ConnectOutcome {
     generation: u64,
     api: Option<Api>,
     tunnel: Option<JoinHandle<()>>,
+    shell: Option<RemoteShell>,
     label: Option<String>,
     error: Option<String>,
 }
@@ -118,6 +120,7 @@ impl EnvRuntime {
             api: None,
             tunnel: None,
             sse: None,
+            shell: None,
             last_connect_attempt: now - Duration::from_secs(30),
             catalog_last: now - Duration::from_secs(60),
             usage_last: now - Duration::from_secs(300),
@@ -135,6 +138,7 @@ impl EnvRuntime {
         if let Some(task) = self.sse.take() {
             task.abort();
         }
+        self.shell = None;
         self.api = None;
     }
 }
@@ -550,8 +554,15 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                     }
                                 }
                                 Command::RenameSession { env, id, title } => {
+                                    let shell = runtimes
+                                        .get(&env)
+                                        .and_then(|runtime| runtime.shell.clone());
                                     if let Some(api) = api_for(&runtimes, &env) {
-                                        match api.rename_session(&id, &title).await {
+                                        match rename_session_resilient(
+                                            &api, shell, &env, &id, &title,
+                                        )
+                                        .await
+                                        {
                                             Ok(_) => {
                                                 shared
                                                     .lock()
@@ -784,6 +795,55 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
     tx
 }
 
+/// Renomme une session même si son répertoire de projet a été supprimé.
+///
+/// OpenCode résout la session via son répertoire. Pour les sessions de workers
+/// temporaires (souvent en SSH), le répertoire n'existe plus et l'API renvoie
+/// `LocationNotFoundError`. On recrée alors le répertoire le temps du
+/// renommage, puis on le retire s'il est resté vide.
+pub(crate) async fn rename_session_resilient(
+    api: &Api,
+    shell: Option<RemoteShell>,
+    env_id: &str,
+    id: &str,
+    title: &str,
+) -> Result<(), ApiError> {
+    match api.rename_session(id, title).await {
+        Ok(_) => return Ok(()),
+        Err(err) if err.status == Some(404) => {}
+        Err(err) => return Err(err),
+    }
+
+    let directory = api
+        .get_session(id)
+        .await
+        .ok()
+        .flatten()
+        .map(|info| info.directory)
+        .filter(|directory| !directory.trim().is_empty());
+
+    let mut created_remote = false;
+    let mut created_local = false;
+    if let Some(directory) = &directory {
+        if let Some(shell) = &shell {
+            created_remote = shell.ensure_dir(directory).await.unwrap_or(false);
+        } else if env_id == "local" && !std::path::Path::new(directory).exists() {
+            created_local = std::fs::create_dir_all(directory).is_ok();
+        }
+    }
+
+    let result = api.rename_session(id, title).await;
+    if let Some(directory) = &directory {
+        if created_remote && let Some(shell) = &shell {
+            shell.remove_dir_if_empty(directory).await;
+        }
+        if created_local {
+            let _ = std::fs::remove_dir(directory);
+        }
+    }
+    result.map(|_| ())
+}
+
 fn environment_configs(shared: &Arc<Mutex<Shared>>) -> Vec<EnvironmentConfig> {
     shared
         .lock()
@@ -835,6 +895,7 @@ fn start_connect(
     let tx = tx.clone();
     tokio::spawn(async move {
         let mut tunnel: Option<JoinHandle<()>> = None;
+        let mut shell: Option<RemoteShell> = None;
         let mut label = None;
         let result = match &config.remote {
             None => Api::discover(),
@@ -842,6 +903,7 @@ fn start_connect(
                 Ok(conn) => {
                     eprintln!("[ssh] tunnel {} vers {}", conn.label, conn.service_url);
                     tunnel = Some(conn.tunnel);
+                    shell = Some(conn.shell);
                     label = Some(conn.label);
                     Ok(conn.api)
                 }
@@ -859,6 +921,7 @@ fn start_connect(
                     generation,
                     api: Some(api),
                     tunnel,
+                    shell,
                     label,
                     error: None,
                 },
@@ -871,6 +934,7 @@ fn start_connect(
                         generation,
                         api: None,
                         tunnel: None,
+                        shell: None,
                         label: None,
                         error: Some(err.to_string()),
                     }
@@ -881,6 +945,7 @@ fn start_connect(
                 generation,
                 api: None,
                 tunnel: None,
+                shell: None,
                 label: None,
                 error: Some(err.to_string()),
             },
@@ -898,6 +963,7 @@ fn apply_connect_outcome(
     match outcome.api {
         Some(api) => {
             runtime.tunnel = outcome.tunnel;
+            runtime.shell = outcome.shell;
             runtime.api = Some(api.clone());
             runtime.sse = Some(spawn_sse(
                 shared.clone(),

@@ -381,6 +381,11 @@ présents dans `~/.config/opencode/themes` ou `.opencode/themes`. L'option
 Le choix est propre à OpenCode Manager ; il ne modifie pas la configuration
 du CLI OpenCode.
 
+Les sessions distantes dont le répertoire de projet a été supprimé (par exemple
+les sessions de workers temporaires sous `/tmp`) peuvent quand même être
+renommées : l'app recrée le répertoire en SSH le temps du renommage, puis le
+retire s'il est resté vide.
+
 Les thèmes intégrés (`assets/themes.json`) sont les assets du projet OpenCode
 (distribué sous licence MIT).
 

@@ -356,6 +356,11 @@ to the CLI theme. The **Reload** button rereads `cli.json` without restarting.
 The choice is specific to OpenCode Manager; it does not modify the OpenCode CLI
 configuration.
 
+Remote sessions whose project directory was deleted (for example temporary
+worker sessions under `/tmp`) can still be renamed: the app recreates the
+directory over SSH for the duration of the rename, then removes it if it is
+still empty.
+
 The embedded themes (`assets/themes.json`) are OpenCode project assets (MIT).
 
 ## Configuration and environment variables

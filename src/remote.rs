@@ -183,6 +183,37 @@ pub struct RemoteConnection {
     pub label: String,
     /// URL du service distant (avant tunnel), pour l'affichage.
     pub service_url: String,
+    pub shell: RemoteShell,
+}
+
+/// Accès SSH minimal pour les opérations qui ne passent pas par l'API HTTP,
+/// comme recréer temporairement un répertoire de session supprimé.
+#[derive(Clone)]
+pub struct RemoteShell {
+    session: Arc<Handle<ClientHandler>>,
+}
+
+impl RemoteShell {
+    /// Crée le répertoire s'il n'existe pas. Renvoie `true` si ce processus l'a
+    /// créé (et qu'il faudra donc le retirer ensuite).
+    pub async fn ensure_dir(&self, path: &str) -> Result<bool> {
+        let quoted = shell_quote(path);
+        let command = format!(
+            "if [ -d {quoted} ]; then echo EXISTS; elif mkdir -p -- {quoted}; then echo CREATED; else echo FAILED; exit 1; fi"
+        );
+        let output = exec_capture(&self.session, &command).await?;
+        Ok(output.exit_status == Some(0) && output.stdout.trim() == "CREATED")
+    }
+
+    /// Retire le répertoire uniquement s'il est vide, sans toucher aux parents.
+    pub async fn remove_dir_if_empty(&self, path: &str) {
+        let quoted = shell_quote(path);
+        let _ = exec_capture(
+            &self.session,
+            &format!("rmdir -- {quoted} 2>/dev/null || true"),
+        )
+        .await;
+    }
 }
 
 struct ClientHandler {
@@ -288,6 +319,9 @@ async fn connect_inner(config: &RemoteConfig) -> Result<RemoteConnection> {
     )?;
 
     let session = Arc::new(session);
+    let shell = RemoteShell {
+        session: session.clone(),
+    };
     let label = config.label();
     let tunnel = tokio::spawn(tunnel_loop(
         listener,
@@ -302,6 +336,7 @@ async fn connect_inner(config: &RemoteConfig) -> Result<RemoteConnection> {
         tunnel,
         label,
         service_url,
+        shell,
     })
 }
 
@@ -713,6 +748,59 @@ mod tests {
         let json = serde_json::to_string(&local).unwrap();
         let back: ConnectionConfig = serde_json::from_str(&json).unwrap();
         assert!(!back.is_remote());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a real remote OpenCode host"]
+    async fn live_remote_rename() {
+        let cfg = crate::config::load();
+        let env = cfg
+            .normalized_environments()
+            .into_iter()
+            .find(|env| env.remote.is_some())
+            .expect("remote environment");
+        let id = cfg
+            .tracked_hosts
+            .iter()
+            .find(|(_, host)| *host == &env.id)
+            .map(|(id, _)| id.clone())
+            .expect("tracked remote session");
+        let conn = connect(env.remote.as_ref().expect("remote config"))
+            .await
+            .expect("remote connection");
+        let before = conn
+            .api
+            .get_session(&id)
+            .await
+            .expect("get session")
+            .expect("session");
+        let title = format!("{} — rename test", before.title);
+        crate::engine::rename_session_resilient(
+            &conn.api,
+            Some(conn.shell.clone()),
+            &env.id,
+            &id,
+            &title,
+        )
+        .await
+        .expect("remote rename");
+        let after = conn
+            .api
+            .get_session(&id)
+            .await
+            .expect("get renamed session")
+            .expect("renamed session");
+        assert_eq!(after.title, title);
+        crate::engine::rename_session_resilient(
+            &conn.api,
+            Some(conn.shell.clone()),
+            &env.id,
+            &id,
+            &before.title,
+        )
+        .await
+        .expect("revert remote rename");
+        println!("remote rename OK: {id}");
     }
 
     #[test]
