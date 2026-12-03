@@ -707,16 +707,6 @@ impl ManagerApp {
                         {
                             self.open_settings(snap);
                         }
-                        if ui
-                            .add(Button::new(RichText::new(self.usage_label(snap)).size(12.5)))
-                            .on_hover_text(tr!("Forfait OpenCode Go : 5 h, hebdomadaire et mensuel"))
-                            .clicked()
-                        {
-                            self.usage_open = true;
-                            for env in &snap.environments {
-                                self.send(Command::RefreshUsage(env.id.clone()));
-                            }
-                        }
                     });
                 });
             });
@@ -929,7 +919,14 @@ impl ManagerApp {
                     && let Some(go) = &usage.go
                 {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(tr!("Forfait")).size(9.5).color(pal().faint));
+                        if ui
+                            .add(Button::new(RichText::new(tr!("Forfait")).size(9.5)).frame(false))
+                            .on_hover_text(tr!("Voir le détail du forfait"))
+                            .clicked()
+                        {
+                            self.usage_open = true;
+                            self.send(Command::RefreshUsage(env.id.clone()));
+                        }
                         usage_chip(ui, tr!("5h"), &go.rolling);
                         usage_chip(ui, tr!("7j"), &go.weekly);
                         usage_chip(ui, tr!("30j"), &go.monthly);
@@ -955,12 +952,20 @@ impl ManagerApp {
                     });
                 } else if let Some(err) = &env.usage_error {
                     ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(tr!("Forfait indisponible"))
-                                .size(9.5)
-                                .color(pal().amber),
-                        )
-                        .on_hover_text(err);
+                        if ui
+                            .add(
+                                Button::new(
+                                    RichText::new(tr!("Forfait indisponible"))
+                                        .size(9.5)
+                                        .color(pal().amber),
+                                )
+                                .frame(false),
+                            )
+                            .on_hover_text(err)
+                            .clicked()
+                        {
+                            self.usage_open = true;
+                        }
                         if ui
                             .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
                             .on_hover_text(tr!("Actualiser le forfait"))
@@ -2711,6 +2716,21 @@ impl ManagerApp {
                         .or_default()
                         .push(model);
                 }
+                if let Some(items) = groups.get_mut("opencode-go") {
+                    items.sort_by_key(|model| go_request_rank(go_allowance(&model.id)));
+                }
+                let max_go = models
+                    .iter()
+                    .filter_map(|model| go_allowance(&model.id).and_then(|a| a.go_requests))
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
+                let max_plus = models
+                    .iter()
+                    .filter_map(|model| go_allowance(&model.id).and_then(|a| a.go_plus_requests))
+                    .max()
+                    .unwrap_or(1)
+                    .max(1);
                 let shown: usize = groups.values().map(Vec::len).sum();
                 let go_meter = env_snap
                     .and_then(|env| env.usage.as_ref())
@@ -2734,15 +2754,23 @@ impl ManagerApp {
                                 pill(ui, &format!("{}", items.len()), pal().muted);
                                 if provider == "opencode-go" {
                                     pill(ui, tr!("GO"), pal().green);
+                                    ui.label(
+                                        RichText::new(tr!("barres = requêtes / 5 h"))
+                                            .size(9.0)
+                                            .color(pal().faint),
+                                    );
                                 }
                             });
                             ui.add_space(2.0);
                             for model in items {
                                 let is_current = current.as_ref() == Some(&model.model_ref());
+                                let allowance = if provider == "opencode-go" {
+                                    go_allowance(&model.id)
+                                } else {
+                                    None
+                                };
                                 let mut hover = model.label();
-                                if provider == "opencode-go"
-                                    && let Some(allowance) = go_allowance(&model.id)
-                                {
+                                if let Some(allowance) = allowance {
                                     let monthly_go = allowance
                                         .go_monthly_usd
                                         .map(|value| format!("${value}"))
@@ -2761,68 +2789,73 @@ impl ManagerApp {
                                         )
                                     );
                                 }
-                                let response = ui
-                                    .selectable_label(
-                                        is_current,
-                                        RichText::new(&model.name).size(13.0).strong(),
-                                    )
-                                    .on_hover_text(hover);
-                                if response.clicked() {
-                                    chosen = Some(Some(model.model_ref()));
-                                }
-                                if is_current {
-                                    pill(ui, tr!("ACTUEL"), pal().accent);
-                                }
-                                if provider == "opencode-go"
-                                    && let Some(allowance) = go_allowance(&model.id)
-                                {
-                                    let go_value = allowance
-                                        .go_requests
-                                        .map(format_number)
-                                        .unwrap_or_else(|| "∞".to_string());
-                                    let plus_value = allowance
-                                        .go_plus_requests
-                                        .map(format_number)
-                                        .unwrap_or_else(|| "∞".to_string());
+                                ui.horizontal(|ui| {
+                                    let response = ui
+                                        .selectable_label(
+                                            is_current,
+                                            RichText::new(&model.name).size(13.0).strong(),
+                                        )
+                                        .on_hover_text(hover);
+                                    if response.clicked() {
+                                        chosen = Some(Some(model.model_ref()));
+                                    }
+                                    if is_current {
+                                        pill(ui, tr!("ACTUEL"), pal().accent);
+                                    }
+                                    if let (Some(allowance), Some(go)) = (allowance, go_meter) {
+                                        let remaining_go = allowance
+                                            .go_requests
+                                            .map(|estimate| {
+                                                remaining_requests(estimate, &go.rolling)
+                                            })
+                                            .map(format_number)
+                                            .unwrap_or_else(|| "∞".to_string());
+                                        let remaining_plus = allowance
+                                            .go_plus_requests
+                                            .map(|estimate| {
+                                                remaining_requests(estimate, &go.rolling)
+                                            })
+                                            .map(format_number)
+                                            .unwrap_or_else(|| "∞".to_string());
+                                        ui.with_layout(
+                                            Layout::right_to_left(Align::Center),
+                                            |ui| {
+                                                pill(
+                                                    ui,
+                                                    &tr!(
+                                                        "reste ~{} / {}",
+                                                        remaining_go,
+                                                        remaining_plus
+                                                    ),
+                                                    usage_color(
+                                                        go.rolling.remaining(),
+                                                        go.rolling.limited,
+                                                    ),
+                                                );
+                                            },
+                                        );
+                                    }
+                                });
+                                if let Some(allowance) = allowance {
                                     ui.horizontal(|ui| {
                                         ui.add_space(8.0);
-                                        ui.label(
-                                            RichText::new(tr!(
-                                                "Go {} · Go Plus {} requêtes / 5 h",
-                                                go_value,
-                                                plus_value
-                                            ))
-                                            .size(9.5)
-                                            .color(pal().faint),
+                                        request_bar(
+                                            ui,
+                                            "Go",
+                                            allowance.go_requests,
+                                            max_go,
+                                            pal().accent,
+                                            go_meter,
                                         );
-                                        if let Some(go) = go_meter {
-                                            let remaining_go = allowance
-                                                .go_requests
-                                                .map(|estimate| {
-                                                    remaining_requests(estimate, &go.rolling)
-                                                })
-                                                .map(format_number)
-                                                .unwrap_or_else(|| "∞".to_string());
-                                            let remaining_plus = allowance
-                                                .go_plus_requests
-                                                .map(|estimate| {
-                                                    remaining_requests(estimate, &go.rolling)
-                                                })
-                                                .map(format_number)
-                                                .unwrap_or_else(|| "∞".to_string());
-                                            pill(
-                                                ui,
-                                                &tr!(
-                                                    "reste ~{} / {}",
-                                                    remaining_go,
-                                                    remaining_plus
-                                                ),
-                                                usage_color(
-                                                    go.rolling.remaining(),
-                                                    go.rolling.limited,
-                                                ),
-                                            );
-                                        }
+                                        ui.add_space(12.0);
+                                        request_bar(
+                                            ui,
+                                            "Go+",
+                                            allowance.go_plus_requests,
+                                            max_plus,
+                                            pal().green,
+                                            go_meter,
+                                        );
                                     });
                                 }
                             }
@@ -3226,47 +3259,6 @@ impl ManagerApp {
                         ui.separator();
                         ui.add_space(10.0);
 
-                        // --- Forfait --------------------------------------
-                        ui.label(
-                            RichText::new(tr!("Forfait OpenCode Go"))
-                                .size(11.0)
-                                .strong()
-                                .color(pal().faint),
-                        );
-                        ui.add_space(4.0);
-                        if let Some(usage) = snap.environments.iter().find_map(|env| env.usage.as_ref())
-                            && let Some(go) = &usage.go
-                        {
-                            ui.horizontal(|ui| {
-                                usage_chip(ui, tr!("5h"), &go.rolling);
-                                usage_chip(ui, tr!("7j"), &go.weekly);
-                                usage_chip(ui, tr!("30j"), &go.monthly);
-                            });
-                        } else {
-                            ui.label(
-                                RichText::new(tr!(
-                                    "Forfait indisponible pour l'instant. Connecte-toi à OpenCode Console pour afficher les quotas 5 h / hebdomadaire / mensuel."
-                                ))
-                                .size(10.0)
-                                .color(pal().muted),
-                            );
-                            if let Some(err) =
-                                snap.environments.iter().find_map(|env| env.usage_error.as_ref())
-                            {
-                                ui.label(RichText::new(err).size(9.5).color(pal().red));
-                            }
-                        }
-                        if ui
-                            .add(Button::new(RichText::new(tr!("Ouvrir le suivi du forfait")).size(11.5)))
-                            .clicked()
-                        {
-                            self.usage_open = true;
-                        }
-
-                        ui.add_space(12.0);
-                        ui.separator();
-                        ui.add_space(10.0);
-
                         // --- Notifications --------------------------------
                         ui.label(
                             RichText::new(tr!("Notifications"))
@@ -3640,32 +3632,6 @@ impl ManagerApp {
     // Confirmation de fin de suivi
     // -----------------------------------------------------------------------
 
-    fn usage_label(&self, snap: &Snapshot) -> String {
-        let go = snap
-            .environments
-            .iter()
-            .find_map(|env| env.usage.as_ref().and_then(|usage| usage.go.as_ref()));
-        match go {
-            Some(go) => tr!(
-                "Forfait 5h {:.0}% · 7j {:.0}% · 30j {:.0}%",
-                go.rolling.remaining(),
-                go.weekly.remaining(),
-                go.monthly.remaining()
-            ),
-            None if snap.environments.iter().any(|env| env.usage_loading) => {
-                tr!("Forfait…").to_string()
-            }
-            None if snap
-                .environments
-                .iter()
-                .any(|env| env.usage_error.is_some()) =>
-            {
-                tr!("Forfait !").to_string()
-            }
-            None => tr!("Forfait").to_string(),
-        }
-    }
-
     fn usage_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let mut open = self.usage_open;
         let mut refresh: Option<String> = None;
@@ -4034,6 +4000,52 @@ impl ManagerApp {
 // ---------------------------------------------------------------------------
 // Composants et helpers
 // ---------------------------------------------------------------------------
+
+fn go_request_rank(allowance: Option<&crate::model::GoModelAllowance>) -> (u8, u64) {
+    match allowance {
+        Some(allowance) => match allowance.go_requests {
+            None => (0u8, 0u64),
+            Some(requests) => (1u8, u64::MAX - requests),
+        },
+        None => (2u8, 0u64),
+    }
+}
+
+fn request_bar(
+    ui: &mut Ui,
+    label: &str,
+    estimate: Option<u64>,
+    max: u64,
+    color: Color32,
+    meter: Option<&crate::model::GoUsage>,
+) {
+    let fraction = estimate
+        .map(|value| (value as f32 / max.max(1) as f32).clamp(0.0, 1.0))
+        .unwrap_or(1.0);
+    ui.label(RichText::new(label).size(9.0).strong().color(color));
+    let (rect, _) = ui.allocate_exact_size(vec2(118.0, 7.0), Sense::hover());
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(3), pal().border);
+    if fraction > 0.0 {
+        let filled = Rect::from_min_size(rect.min, vec2(rect.width() * fraction, rect.height()));
+        ui.painter()
+            .rect_filled(filled, CornerRadius::same(3), color);
+    }
+    let number = estimate
+        .map(format_number)
+        .unwrap_or_else(|| "∞".to_string());
+    let response = ui.label(RichText::new(number).size(9.0).color(pal().muted));
+    if let (Some(estimate), Some(go)) = (estimate, meter) {
+        let plan = if label == "Go" { "Go" } else { "Go Plus" };
+        let remaining = remaining_requests(estimate, &go.rolling);
+        response.on_hover_text(tr!(
+            "{} : {} requêtes / 5 h — reste ~{}",
+            plan,
+            format_number(estimate),
+            format_number(remaining)
+        ));
+    }
+}
 
 fn usage_color(remaining: f32, limited: bool) -> Color32 {
     if limited || remaining <= 10.0 {
@@ -5039,6 +5051,21 @@ mod tests {
         app.sync_draft();
         assert!(app.input.is_empty());
         assert_eq!(app.drafts.len(), 2);
+    }
+
+    #[test]
+    fn go_models_sort_by_descending_requests() {
+        let mut ids = ["kimi-k3", "hy4-flash", "beam-contributor", "hy4"];
+        ids.sort_by_key(|id| go_request_rank(go_allowance(id)));
+        assert_eq!(ids, ["beam-contributor", "hy4-flash", "hy4", "kimi-k3"]);
+    }
+
+    #[test]
+    fn renders_request_bars_without_panic() {
+        egui::__run_test_ui(|ui| {
+            request_bar(ui, "Go", Some(60_700), 60_700, pal().accent, None);
+            request_bar(ui, "Go+", None, 121_000, pal().green, None);
+        });
     }
 
     #[test]

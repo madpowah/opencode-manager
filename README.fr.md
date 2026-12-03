@@ -234,10 +234,10 @@ requise ; ouvre le sous-agent depuis le panneau de droite pour y répondre.
 
 ### Forfait OpenCode Go et estimations par modèle
 
-Le bouton **Forfait** de la barre supérieure ouvre la fenêtre des quotas. Elle
-affiche, pour chaque environnement, le pourcentage restant sur les fenêtres
-**5 h**, **hebdomadaire** et **mensuelle**, l'heure de réinitialisation et un
-lien vers OpenCode Console.
+Clique sur **Forfait** dans une section d'environnement pour ouvrir la fenêtre
+des quotas. Elle affiche, pour chaque environnement, le pourcentage restant sur
+les fenêtres **5 h**, **hebdomadaire** et **mensuelle**, l'heure de
+réinitialisation et un lien vers OpenCode Console.
 
 Pour l'environnement local, l'app interroge d'abord l'endpoint public des
 quotas Go avec la clé OpenCode Go active stockée dans la base SQLite d'OpenCode
@@ -246,10 +246,11 @@ v2 (table `credential`, `active = 1`). Elle retombe ensuite sur `account.json` /
 par OpenCode, donc une ancienne clé expirée dans `auth.json` ne masque plus ton
 forfait. Une clé expirée est signalée explicitement.
 
-Le sélecteur de modèles est regroupé **par provider**. Pour les modèles
-`opencode-go`, chaque ligne affiche l'estimation du nombre de requêtes sur 5 h
-pour **Go** et **Go Plus**, et, quand les quotas sont disponibles, le nombre
-approximatif restant. Le tableau est intégré depuis
+Le sélecteur de modèles est regroupé **par provider**. Pour `opencode-go`, les
+modèles sont triés par **nombre de requêtes décroissant** (ceux qui permettent
+le plus en premier, les illimités en tête) et chaque ligne affiche des **barres
+comparatives Go et Go Plus** sur 5 h, avec le nombre approximatif restant quand
+les quotas sont disponibles. Le tableau est intégré depuis
 <https://opencode.ai/go> (relevé du 2026-12-02).
 
 ### Notifications, tray et brouillons

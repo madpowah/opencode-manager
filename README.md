@@ -221,19 +221,21 @@ required; open the subagent from the right panel to answer it.
 
 ### OpenCode Go quotas and model estimates
 
-The **Plan** button in the top bar opens the quota window. It shows, for each
-environment, the remaining percentage on the **5-hour**, **weekly** and
-**monthly** windows, the reset time, and a link to OpenCode Console.
+Click **Plan** in an environment section to open the quota window. It shows,
+for each environment, the remaining percentage on the **5-hour**, **weekly**
+and **monthly** windows, the reset time, and a link to OpenCode Console.
 
 For the local environment, the app first calls the public Go usage endpoint
 with the OpenCode Go key found in `account.json` / `auth.json`, then falls back
 to the local OpenCode API. This means a valid Go API key is enough; an expired
 key is reported explicitly.
 
-The model picker is grouped **by provider**. For `opencode-go` models, each row
-shows the estimated number of requests over 5 hours for **Go** and **Go Plus**,
-and, when usage is available, the approximate number remaining. The estimate
-table is embedded from <https://opencode.ai/go> (fetched 2026-12-02).
+The model picker is grouped **by provider**. For `opencode-go`, models are
+sorted by **descending request allowance** (the most requests first, unlimited
+models at the top) and each row shows comparative **Go** and **Go Plus** bars
+over 5 hours, with the approximate number remaining when usage is available.
+The estimate table is embedded from <https://opencode.ai/go> (fetched
+2026-12-02).
 
 ### Notifications, tray and drafts
 
