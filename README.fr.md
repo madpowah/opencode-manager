@@ -15,6 +15,11 @@ Un clic ouvre la session en grand pour lire l'historique, le flux en direct et
 envoyer de nouveaux messages. Le suivi peut être fermé à tout moment sans
 interrompre la session.
 
+<p align="center">
+  <img src="docs/screenshot-dashboard.png" width="900"
+       alt="Tableau de bord OpenCode Manager : environnements local et SSH distant, tuiles de session avec état, sous-agents, occupation du contexte et coût">
+</p>
+
 ## Fonctionnalités
 
 - **Tableau de bord multi-sessions** : grille responsive de cartes.

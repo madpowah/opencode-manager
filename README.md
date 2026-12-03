@@ -14,6 +14,11 @@ time and context-window usage. Click a card to open the session full-size,
 read its history and live stream, and send new messages. You can stop following
 a session at any time without interrupting it.
 
+<p align="center">
+  <img src="docs/screenshot-dashboard.png" width="900"
+       alt="OpenCode Manager dashboard: local and remote SSH environments, session cards with status, subagents, context usage and cost">
+</p>
+
 ## Features
 
 - **Multi-session dashboard**: responsive card grid.
