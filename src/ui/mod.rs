@@ -1,7 +1,10 @@
 //! Interface egui : tableau de bord, vue détaillée et sélecteur de sessions.
 
+use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+
+use qrcodegen::{QrCode, QrCodeEcc};
 
 use eframe::egui::{
     self, Align, Align2, Button, CollapsingHeader, Color32, CornerRadius, FontId, Frame, Label,
@@ -175,6 +178,13 @@ impl FormDraft {
     }
 }
 
+enum PairState {
+    Idle,
+    Running,
+    Ready(crate::pairing::PairInfo),
+    Error(String),
+}
+
 pub struct ManagerApp {
     shared: Arc<Mutex<Shared>>,
     tx: UnboundedSender<Command>,
@@ -215,6 +225,9 @@ pub struct ManagerApp {
     running_seen: std::collections::HashSet<(String, String)>,
     notifications_ready: bool,
     usage_open: bool,
+    pair_open: bool,
+    pair_state: PairState,
+    pair_rx: Option<Receiver<Result<crate::pairing::PairInfo, String>>>,
 }
 
 impl ManagerApp {
@@ -282,6 +295,9 @@ impl ManagerApp {
             running_seen: std::collections::HashSet::new(),
             notifications_ready: false,
             usage_open: false,
+            pair_open: false,
+            pair_state: PairState::Idle,
+            pair_rx: None,
         }
     }
 
@@ -525,7 +541,9 @@ impl eframe::App for ManagerApp {
         }
 
         if ui.ctx().input(|i| i.key_pressed(egui::Key::Escape)) {
-            if self.usage_open {
+            if self.pair_open {
+                self.pair_open = false;
+            } else if self.usage_open {
                 self.usage_open = false;
             } else if self.rename.is_some() {
                 self.rename = None;
@@ -550,6 +568,7 @@ impl eframe::App for ManagerApp {
         }
 
         let snap = self.snapshot();
+        self.poll_pairing();
         self.sync_draft();
         let focused = ui.ctx().input(|i| i.focused);
         self.check_notifications(&snap, focused);
@@ -590,6 +609,9 @@ impl eframe::App for ManagerApp {
         }
         if self.usage_open {
             self.usage_window(&ctx, &snap);
+        }
+        if self.pair_open {
+            self.pair_window(&ctx);
         }
     }
 }
@@ -706,6 +728,15 @@ impl ManagerApp {
                             .clicked()
                         {
                             self.open_settings(snap);
+                        }
+                        if ui
+                            .add(Button::new(RichText::new(tr!("Appairer")).size(12.5)))
+                            .on_hover_text(tr!(
+                                "Afficher un QR code pour connecter un téléphone ou une tablette"
+                            ))
+                            .clicked()
+                        {
+                            self.pair_open = true;
                         }
                     });
                 });
@@ -3632,6 +3663,227 @@ impl ManagerApp {
     // Confirmation de fin de suivi
     // -----------------------------------------------------------------------
 
+    fn start_pairing(&mut self) {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new()
+            .name("opencode-pair".into())
+            .spawn(move || {
+                let _ = tx.send(crate::pairing::run(true));
+            });
+        self.pair_rx = Some(rx);
+        self.pair_state = PairState::Running;
+    }
+
+    fn poll_pairing(&mut self) {
+        let Some(rx) = &self.pair_rx else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(info)) => {
+                self.pair_state = PairState::Ready(info);
+                self.pair_rx = None;
+            }
+            Ok(Err(err)) => {
+                self.pair_state = PairState::Error(err);
+                self.pair_rx = None;
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.pair_state = PairState::Error(
+                    tr!("La commande d'appairage s'est arrêtée de façon inattendue.").to_string(),
+                );
+                self.pair_rx = None;
+            }
+        }
+    }
+
+    fn pair_window(&mut self, ctx: &egui::Context) {
+        let mut open = self.pair_open;
+        let mut start = false;
+        let mut close = false;
+        let running = matches!(self.pair_state, PairState::Running);
+
+        egui::Window::new(tr!("Connecter un appareil"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .default_width(500.0)
+            .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
+            .frame(
+                Frame::new()
+                    .fill(pal().panel)
+                    .corner_radius(CornerRadius::same(12))
+                    .inner_margin(Margin::same(16))
+                    .stroke(Stroke::new(1.0, pal().border)),
+            )
+            .show(ctx, |ui| {
+                ui.set_width(470.0);
+                ui.label(
+                    RichText::new(tr!(
+                        "Génère un lien et un QR code pour connecter un téléphone ou une tablette à OpenCode."
+                    ))
+                    .size(12.0)
+                    .color(pal().muted),
+                );
+                ui.label(
+                    RichText::new(tr!(
+                        "L'appairage utilise le service OpenCode local de cette machine."
+                    ))
+                    .size(10.0)
+                    .color(pal().faint),
+                );
+                ui.add_space(8.0);
+                Frame::new()
+                    .fill(pal().amber.gamma_multiply(0.08))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::symmetric(10, 8))
+                    .stroke(Stroke::new(1.0, pal().amber.gamma_multiply(0.4)))
+                    .show(ui, |ui| {
+                        ui.add(
+                            Label::new(
+                                RichText::new(tr!(
+                                    "Le mode --remote expose temporairement ton serveur sur Internet via OpenTunnel. Les liens sont à usage unique et expirent après 5 minutes."
+                                ))
+                                .size(10.5)
+                                .color(pal().amber),
+                            )
+                            .wrap_mode(TextWrapMode::Wrap),
+                        );
+                    });
+                ui.add_space(10.0);
+
+                match &self.pair_state {
+                    PairState::Idle => {
+                        ui.label(
+                            RichText::new(tr!("Aucun lien généré pour l'instant."))
+                                .size(11.0)
+                                .color(pal().muted),
+                        );
+                    }
+                    PairState::Running => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label(
+                                RichText::new(tr!("Création du lien distant…"))
+                                    .size(11.5)
+                                    .color(pal().muted),
+                            );
+                        });
+                    }
+                    PairState::Ready(info) => {
+                        let remaining = info.remaining();
+                        if remaining.is_zero() {
+                            ui.label(
+                                RichText::new(tr!("Lien expiré, régénère-le."))
+                                    .size(11.5)
+                                    .color(pal().red),
+                            );
+                        } else {
+                            ui.vertical_centered(|ui| {
+                                qr_widget(ui, &info.url, 260.0);
+                            });
+                            ui.add_space(4.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    RichText::new(tr!("Scanne ce QR code avec ton téléphone."))
+                                        .size(11.0)
+                                        .color(pal().muted),
+                                );
+                            });
+                        }
+                        ui.add_space(6.0);
+                        Frame::new()
+                            .fill(pal().bg)
+                            .corner_radius(CornerRadius::same(6))
+                            .inner_margin(Margin::symmetric(8, 6))
+                            .stroke(Stroke::new(1.0, pal().border))
+                            .show(ui, |ui| {
+                                ui.add(
+                                    Label::new(
+                                        RichText::new(&info.url)
+                                            .monospace()
+                                            .size(10.0)
+                                            .color(pal().text),
+                                    )
+                                    .wrap_mode(TextWrapMode::Wrap),
+                                );
+                            });
+                        ui.horizontal(|ui| {
+                            if ui.button(tr!("Copier le lien")).clicked() {
+                                ui.ctx().copy_text(info.url.clone());
+                            }
+                            if !remaining.is_zero() {
+                                ui.label(
+                                    RichText::new(tr!(
+                                        "Expire dans {}",
+                                        format_duration(remaining.as_millis() as i64)
+                                    ))
+                                    .size(10.0)
+                                    .color(pal().faint),
+                                );
+                            }
+                        });
+                        if info.urls.len() > 1 {
+                            CollapsingHeader::new(
+                                RichText::new(tr!("Autres liens")).size(10.5),
+                            )
+                            .id_salt("pair_other_links")
+                            .show(ui, |ui| {
+                                for url in &info.urls {
+                                    ui.add(
+                                        Label::new(
+                                            RichText::new(url)
+                                                .monospace()
+                                                .size(9.5)
+                                                .color(pal().muted),
+                                        )
+                                        .wrap_mode(TextWrapMode::Wrap),
+                                    );
+                                }
+                            });
+                        }
+                    }
+                    PairState::Error(err) => {
+                        ui.add(
+                            Label::new(RichText::new(err).size(11.0).color(pal().red))
+                                .wrap_mode(TextWrapMode::Wrap),
+                        );
+                    }
+                }
+
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    let label = match self.pair_state {
+                        PairState::Idle => tr!("Générer le QR code"),
+                        _ => tr!("Régénérer"),
+                    };
+                    if ui
+                        .add_enabled(!running, primary_button(label))
+                        .clicked()
+                    {
+                        start = true;
+                    }
+                    if ui.button(tr!("Fermer")).clicked() {
+                        close = true;
+                    }
+                    if let PairState::Ready(info) = &self.pair_state
+                        && !info.remaining().is_zero()
+                    {
+                        ui.label(
+                            RichText::new(tr!("Prêt à scanner."))
+                                .size(10.0)
+                                .color(pal().green),
+                        );
+                    }
+                });
+            });
+
+        if start {
+            self.start_pairing();
+        }
+        self.pair_open = open && !close;
+    }
+
     fn usage_window(&mut self, ctx: &egui::Context, snap: &Snapshot) {
         let mut open = self.usage_open;
         let mut refresh: Option<String> = None;
@@ -4000,6 +4252,37 @@ impl ManagerApp {
 // ---------------------------------------------------------------------------
 // Composants et helpers
 // ---------------------------------------------------------------------------
+
+fn qr_widget(ui: &mut Ui, text: &str, target: f32) {
+    let Ok(qr) = QrCode::encode_text(text, QrCodeEcc::Medium) else {
+        ui.label(
+            RichText::new(tr!("Impossible de générer le QR code."))
+                .size(11.0)
+                .color(pal().red),
+        );
+        return;
+    };
+    let modules = qr.size();
+    let quiet = 4;
+    let total = modules + quiet * 2;
+    let module = (target / total as f32).floor().max(1.0);
+    let side = module * total as f32;
+    let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, CornerRadius::same(3), Color32::WHITE);
+    for y in 0..modules {
+        for x in 0..modules {
+            if qr.get_module(x, y) {
+                let min = rect.min + vec2((x + quiet) as f32 * module, (y + quiet) as f32 * module);
+                painter.rect_filled(
+                    Rect::from_min_size(min, vec2(module, module)),
+                    CornerRadius::same(0),
+                    Color32::BLACK,
+                );
+            }
+        }
+    }
+}
 
 fn go_request_rank(allowance: Option<&crate::model::GoModelAllowance>) -> (u8, u64) {
     match allowance {
@@ -5018,6 +5301,9 @@ mod tests {
             running_seen: std::collections::HashSet::new(),
             notifications_ready: false,
             usage_open: false,
+            pair_open: false,
+            pair_state: PairState::Idle,
+            pair_rx: None,
         };
         (app, rx)
     }
@@ -5058,6 +5344,13 @@ mod tests {
         let mut ids = ["kimi-k3", "hy4-flash", "beam-contributor", "hy4"];
         ids.sort_by_key(|id| go_request_rank(go_allowance(id)));
         assert_eq!(ids, ["beam-contributor", "hy4-flash", "hy4", "kimi-k3"]);
+    }
+
+    #[test]
+    fn renders_pairing_qr_without_panic() {
+        egui::__run_test_ui(|ui| {
+            qr_widget(ui, "https://example.com/auth/connect/abc123", 180.0);
+        });
     }
 
     #[test]

@@ -68,7 +68,9 @@ a session at any time without interrupting it.
 - **Per-session drafts**: each session keeps its own unsent message; switching
   sessions no longer leaks text into the wrong conversation.
 - **OpenCode Go plan**: 5-hour, weekly and monthly remaining quotas, plus
-  per-model estimated requests in the model picker.
+  per-model estimated requests and comparison bars in the model picker.
+- **Device pairing**: a **Pair** button runs `opencode pair --remote` and
+  displays a scannable QR code for a phone or tablet.
 - **French / English UI**: language switch in the **Settings** dialog, with
   more options to come.
 - **Diagnostic mode**: `--probe` prints connection and API status without
@@ -236,6 +238,26 @@ models at the top) and each row shows comparative **Go** and **Go Plus** bars
 over 5 hours, with the approximate number remaining when usage is available.
 The estimate table is embedded from <https://opencode.ai/go> (fetched
 2026-12-02).
+
+### Pair a phone or tablet
+
+The **Pair** button in the top bar runs:
+
+```sh
+opencode pair --remote --yes
+```
+
+and displays the one-time connection link as a **QR code**. Scan it with a
+phone or tablet to open the OpenCode web app.
+
+- Links are single-use and expire after **5 minutes**; use **Regenerate** to
+  create a new one.
+- **Copy link** copies the remote URL.
+- `--remote` exposes the server through **OpenTunnel** while the link is valid.
+  The app shows a warning before generating it.
+- Pairing uses the **local** OpenCode service of this machine.
+- The `OPENCODE_BIN` environment variable can point to a non-standard OpenCode
+  executable.
 
 ### Notifications, tray and drafts
 

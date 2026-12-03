@@ -73,7 +73,11 @@ interrompre la session.
 - **Brouillons par session** : chaque session garde son message non envoyé ;
   changer de session ne mélange plus les textes.
 - **Forfait OpenCode Go** : quotas restants 5 h, hebdomadaire et mensuel, et
-  estimation du nombre de requêtes par modèle dans le sélecteur.
+  estimation du nombre de requêtes par modèle avec barres comparatives dans le
+  sélecteur.
+- **Appairage d'appareil** : un bouton **Appairer** lance
+  `opencode pair --remote` et affiche un QR code à scanner depuis un téléphone
+  ou une tablette.
 - **Français / English** : interface bilingue avec un bouton **Paramètres**
   (d'autres options y seront ajoutées).
 - **Mode diagnostic** : `--probe` affiche l'état de la connexion sans ouvrir de
@@ -252,6 +256,26 @@ le plus en premier, les illimités en tête) et chaque ligne affiche des **barre
 comparatives Go et Go Plus** sur 5 h, avec le nombre approximatif restant quand
 les quotas sont disponibles. Le tableau est intégré depuis
 <https://opencode.ai/go> (relevé du 2026-12-02).
+
+### Appairer un téléphone ou une tablette
+
+Le bouton **Appairer** de la barre supérieure lance :
+
+```sh
+opencode pair --remote --yes
+```
+
+et affiche le lien de connexion à usage unique sous forme de **QR code**. Scanne
+le code avec un téléphone ou une tablette pour ouvrir l'app web OpenCode.
+
+- Les liens sont à usage unique et expirent après **5 minutes** ; utilise
+  **Régénérer** pour en créer un nouveau.
+- **Copier le lien** copie l'URL distante.
+- `--remote` expose le serveur via **OpenTunnel** pendant la validité du lien.
+  L'app affiche un avertissement avant de le générer.
+- L'appairage utilise le service OpenCode **local** de cette machine.
+- La variable `OPENCODE_BIN` permet d'indiquer un exécutable OpenCode
+  non standard.
 
 ### Notifications, tray et brouillons
 

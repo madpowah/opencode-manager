@@ -6,6 +6,7 @@ mod engine;
 mod i18n;
 mod model;
 mod notify;
+mod pairing;
 mod remote;
 mod state;
 mod theme;
