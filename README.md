@@ -231,6 +231,9 @@ required; open the subagent from the right panel to answer it.
 Click **Plan** in an environment section to open the quota window. It shows,
 for each environment, the remaining percentage on the **5-hour**, **weekly**
 and **monthly** windows, the reset time, and a link to OpenCode Console.
+The same three gauges are also shown in the right-hand panel of an open
+session, with a refresh button and the last update time. Quotas refresh
+automatically every minute and when entering a session.
 
 For the local environment, the app first calls the public Go usage endpoint
 with the OpenCode Go key found in `account.json` / `auth.json`, then falls back
