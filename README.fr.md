@@ -242,6 +242,10 @@ Clique sur **Forfait** dans une section d'environnement pour ouvrir la fenêtre
 des quotas. Elle affiche, pour chaque environnement, le pourcentage restant sur
 les fenêtres **5 h**, **hebdomadaire** et **mensuelle**, l'heure de
 réinitialisation et un lien vers OpenCode Console.
+Les trois mêmes jauges apparaissent aussi dans la barre de droite d'une session
+ouverte, avec un bouton de rafraîchissement et l'heure de dernière mise à jour.
+Les quotas se rafraîchissent automatiquement chaque minute et à l'ouverture
+d'une session.
 
 Pour l'environnement local, l'app interroge d'abord l'endpoint public des
 quotas Go avec la clé OpenCode Go active stockée dans la base SQLite d'OpenCode

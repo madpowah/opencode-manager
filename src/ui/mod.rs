@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use qrcodegen::{QrCode, QrCodeEcc};
 
@@ -225,6 +225,7 @@ pub struct ManagerApp {
     running_seen: std::collections::HashSet<(String, String)>,
     notifications_ready: bool,
     usage_open: bool,
+    usage_requested: std::collections::HashMap<String, Instant>,
     pair_open: bool,
     pair_state: PairState,
     pair_rx: Option<Receiver<Result<crate::pairing::PairInfo, String>>>,
@@ -295,6 +296,7 @@ impl ManagerApp {
             running_seen: std::collections::HashSet::new(),
             notifications_ready: false,
             usage_open: false,
+            usage_requested: std::collections::HashMap::new(),
             pair_open: false,
             pair_state: PairState::Idle,
             pair_rx: None,
@@ -1364,7 +1366,16 @@ impl ManagerApp {
         let child_waiting = permissions.saturating_sub(detail.permissions.len());
         let child_questions = questions.saturating_sub(detail.forms.len());
         let effective_waiting = permissions + questions;
-        let connected = snap.env(env).is_some_and(|e| e.connected);
+        let env_snap = snap.env(env);
+        let connected = env_snap.is_some_and(|e| e.connected);
+        if let Some(env_snap) = env_snap {
+            self.maybe_refresh_usage(
+                env,
+                env_snap.usage_updated,
+                env_snap.usage_loading,
+                snap.now,
+            );
+        }
 
         // Nettoie les brouillons des formulaires déjà répondus ou annulés.
         let form_ids: std::collections::HashSet<String> =
@@ -1372,7 +1383,14 @@ impl ManagerApp {
         self.form_drafts.retain(|id, _| form_ids.contains(id));
         self.form_submitted.retain(|id| form_ids.contains(id));
 
-        self.detail_side_panel(root, &detail, snap.now, connected, permissions, questions);
+        self.detail_side_panel(
+            root,
+            &detail,
+            snap.now,
+            connected,
+            (permissions, questions),
+            env_snap,
+        );
         self.composer(root, &detail, snap.now, child_waiting, child_questions);
         self.detail_chat(root, &detail, snap.now, effective_waiting);
     }
@@ -1383,9 +1401,10 @@ impl ManagerApp {
         d: &Detail,
         now: i64,
         connected: bool,
-        permissions: usize,
-        questions: usize,
+        actions: (usize, usize),
+        env_snap: Option<&EnvSnapshot>,
     ) {
+        let (permissions, questions) = actions;
         let effective_waiting = permissions + questions;
         egui::Panel::right("detail_side")
             .resizable(false)
@@ -1490,6 +1509,78 @@ impl ManagerApp {
                         );
                         ui.add_space(6.0);
                         context_block(ui, d.context_tokens, d.context_limit, ui.available_width());
+
+                        if let Some(env) = env_snap {
+                            ui.add_space(14.0);
+                            ui.separator();
+                            ui.add_space(10.0);
+                            ui.horizontal(|ui| {
+                                ui.label(
+                                    RichText::new(tr!("FORFAIT"))
+                                        .size(10.5)
+                                        .strong()
+                                        .color(pal().faint),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if ui
+                                        .add(
+                                            Button::new(RichText::new("↻").size(10.0)).frame(false),
+                                        )
+                                        .on_hover_text(tr!("Actualiser le forfait"))
+                                        .clicked()
+                                    {
+                                        self.send(Command::RefreshUsage(env.id.clone()));
+                                    }
+                                    if ui
+                                        .add(
+                                            Button::new(RichText::new(tr!("Détails")).size(10.0))
+                                                .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        self.usage_open = true;
+                                    }
+                                });
+                            });
+                            if let Some(usage) = &env.usage
+                                && let Some(go) = &usage.go
+                            {
+                                ui.add_space(2.0);
+                                ui.horizontal_wrapped(|ui| {
+                                    usage_chip(ui, tr!("5h"), &go.rolling);
+                                    usage_chip(ui, tr!("7j"), &go.weekly);
+                                    usage_chip(ui, tr!("30j"), &go.monthly);
+                                });
+                                if env.usage_updated > 0 {
+                                    ui.label(
+                                        RichText::new(tr!(
+                                            "actualisé {}",
+                                            format_ago(env.usage_updated, now)
+                                        ))
+                                        .size(9.0)
+                                        .color(pal().faint),
+                                    );
+                                }
+                            } else if env.usage_loading {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label(
+                                        RichText::new(tr!("Chargement du forfait…"))
+                                            .size(9.5)
+                                            .color(pal().muted),
+                                    );
+                                });
+                            } else {
+                                let response = ui.label(
+                                    RichText::new(tr!("Forfait indisponible"))
+                                        .size(9.5)
+                                        .color(pal().amber),
+                                );
+                                if let Some(err) = &env.usage_error {
+                                    response.on_hover_text(err);
+                                }
+                            }
+                        }
 
                         ui.add_space(14.0);
                         ui.separator();
@@ -3663,6 +3754,28 @@ impl ManagerApp {
     // Confirmation de fin de suivi
     // -----------------------------------------------------------------------
 
+    fn maybe_refresh_usage(
+        &mut self,
+        env_id: &str,
+        usage_updated: i64,
+        usage_loading: bool,
+        now: i64,
+    ) {
+        if usage_loading {
+            return;
+        }
+        let stale = usage_updated == 0 || now.saturating_sub(usage_updated) > 60_000;
+        let recent = self
+            .usage_requested
+            .get(env_id)
+            .is_some_and(|requested| requested.elapsed() < Duration::from_secs(30));
+        if stale && !recent {
+            self.usage_requested
+                .insert(env_id.to_string(), Instant::now());
+            self.send(Command::RefreshUsage(env_id.to_string()));
+        }
+    }
+
     fn start_pairing(&mut self) {
         let (tx, rx) = mpsc::channel();
         let _ = std::thread::Builder::new()
@@ -5301,6 +5414,7 @@ mod tests {
             running_seen: std::collections::HashSet::new(),
             notifications_ready: false,
             usage_open: false,
+            usage_requested: std::collections::HashMap::new(),
             pair_open: false,
             pair_state: PairState::Idle,
             pair_rx: None,

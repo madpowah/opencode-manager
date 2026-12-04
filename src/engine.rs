@@ -737,7 +737,7 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                 if runtime.tick_count.is_multiple_of(30) {
                                     load_models(&api, &shared, &config.id).await;
                                 }
-                                if runtime.usage_last.elapsed() > Duration::from_secs(300) {
+                                if runtime.usage_last.elapsed() > Duration::from_secs(60) {
                                     load_usage(&api, &shared, &config.id).await;
                                     runtime.usage_last = Instant::now();
                                 }

@@ -6,6 +6,7 @@
 //! local, puis on retombe sur l'API locale.
 
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use serde_json::Value;
@@ -13,6 +14,10 @@ use serde_json::Value;
 use crate::model::UsageLimits;
 
 const ENDPOINT: &str = "https://opencode.ai/inference/go/v1/usage";
+
+/// Dernière clé qui a fonctionné. Évite de dépendre d'une lecture SQLite
+/// momentanément verrouillée et de retomber sur une ancienne clé expirée.
+static LAST_WORKING_KEY: LazyLock<Mutex<Option<String>>> = LazyLock::new(|| Mutex::new(None));
 
 pub async fn fetch_direct() -> Result<Option<UsageLimits>, String> {
     let keys = find_go_keys();
@@ -35,6 +40,8 @@ pub async fn fetch_direct() -> Result<Option<UsageLimits>, String> {
                 format!("opencode-manager/{}", env!("CARGO_PKG_VERSION")),
             )
             .header(reqwest::header::ACCEPT, "application/json")
+            .header(reqwest::header::CACHE_CONTROL, "no-cache")
+            .header(reqwest::header::PRAGMA, "no-cache")
             .send()
             .await
         {
@@ -69,6 +76,9 @@ pub async fn fetch_direct() -> Result<Option<UsageLimits>, String> {
             }
         };
         if let Some(limits) = UsageLimits::from_direct_value(&value) {
+            if let Ok(mut cached) = LAST_WORKING_KEY.lock() {
+                *cached = Some(key);
+            }
             return Ok(Some(limits));
         }
         last_error = Some("Réponse de quotas OpenCode Go invalide.".to_string());
@@ -82,6 +92,12 @@ fn find_go_keys() -> Vec<String> {
         && !key.trim().is_empty()
     {
         keys.push(key.trim().to_string());
+    }
+    if let Ok(cached) = LAST_WORKING_KEY.lock()
+        && let Some(key) = cached.as_ref()
+        && !keys.contains(key)
+    {
+        keys.push(key.clone());
     }
     let base = data_dir();
     for key in keys_from_db(&base.join("opencode.db")) {
