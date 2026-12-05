@@ -960,9 +960,6 @@ impl ManagerApp {
                             self.usage_open = true;
                             self.send(Command::RefreshUsage(env.id.clone()));
                         }
-                        usage_chip(ui, tr!("5h"), &go.rolling, snap.now, false);
-                        usage_chip(ui, tr!("7j"), &go.weekly, snap.now, false);
-                        usage_chip(ui, tr!("30j"), &go.monthly, snap.now, false);
                         if env.usage_loading {
                             ui.spinner();
                         }
@@ -974,6 +971,10 @@ impl ManagerApp {
                             self.send(Command::RefreshUsage(env.id.clone()));
                         }
                     });
+                    ui.add_space(2.0);
+                    usage_line(ui, tr!("5h"), &go.rolling, snap.now);
+                    usage_line(ui, tr!("7j"), &go.weekly, snap.now);
+                    usage_line(ui, tr!("30j"), &go.monthly, snap.now);
                 } else if env.usage_loading {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -1546,11 +1547,9 @@ impl ManagerApp {
                                 && let Some(go) = &usage.go
                             {
                                 ui.add_space(2.0);
-                                ui.horizontal_wrapped(|ui| {
-                                    usage_chip(ui, tr!("5h"), &go.rolling, now, true);
-                                    usage_chip(ui, tr!("7j"), &go.weekly, now, true);
-                                    usage_chip(ui, tr!("30j"), &go.monthly, now, true);
-                                });
+                                usage_line(ui, tr!("5h"), &go.rolling, now);
+                                usage_line(ui, tr!("7j"), &go.weekly, now);
+                                usage_line(ui, tr!("30j"), &go.monthly, now);
                                 if env.usage_updated > 0 {
                                     ui.label(
                                         RichText::new(tr!(
@@ -4462,6 +4461,30 @@ fn quota_reset_label(resets_at: Option<i64>, now: i64) -> Option<String> {
     }
 }
 
+fn usage_line(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64) {
+    let remaining = meter.remaining();
+    let color = usage_color(remaining, meter.limited);
+    ui.horizontal(|ui| {
+        ui.add_sized(
+            [34.0, 16.0],
+            Label::new(RichText::new(label).size(10.0).strong().color(color)),
+        );
+        ui.label(
+            RichText::new(tr!("{:.0}% restant", remaining))
+                .size(10.0)
+                .strong()
+                .color(color),
+        );
+        if let Some(reset) = quota_reset_label(meter.resets_at, now) {
+            ui.label(
+                RichText::new(format!("· {reset}"))
+                    .size(9.5)
+                    .color(pal().faint),
+            );
+        }
+    });
+}
+
 fn usage_chip(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64, show_reset: bool) {
     let remaining = meter.remaining();
     let color = usage_color(remaining, meter.limited);
@@ -5497,6 +5520,18 @@ mod tests {
             Some("reset imminent")
         );
         assert_eq!(quota_reset_label(None, now), None);
+    }
+
+    #[test]
+    fn renders_quota_lines_without_panic() {
+        egui::__run_test_ui(|ui| {
+            let meter = UsageMeter {
+                percent: 82.0,
+                limited: false,
+                resets_at: Some(now_ms() + 90_000_000),
+            };
+            usage_line(ui, "30j", &meter, now_ms());
+        });
     }
 
     #[test]

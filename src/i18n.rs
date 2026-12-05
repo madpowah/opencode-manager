@@ -101,6 +101,7 @@ static EN: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
         ("FORFAIT", "PLAN"),
         ("Détails", "Details"),
         ("reste {}", "{} left"),
+        ("{:.0}% restant", "{:.0}% remaining"),
         ("reset imminent", "reset imminent"),
         ("Forfait OpenCode Go", "OpenCode Go plan"),
         ("Forfait 5h {:.0}% · 7j {:.0}% · 30j {:.0}%", "Plan 5h {:.0}% · 7d {:.0}% · 30d {:.0}%"),
