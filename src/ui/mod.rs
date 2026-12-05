@@ -960,9 +960,9 @@ impl ManagerApp {
                             self.usage_open = true;
                             self.send(Command::RefreshUsage(env.id.clone()));
                         }
-                        usage_chip(ui, tr!("5h"), &go.rolling);
-                        usage_chip(ui, tr!("7j"), &go.weekly);
-                        usage_chip(ui, tr!("30j"), &go.monthly);
+                        usage_chip(ui, tr!("5h"), &go.rolling, snap.now, false);
+                        usage_chip(ui, tr!("7j"), &go.weekly, snap.now, false);
+                        usage_chip(ui, tr!("30j"), &go.monthly, snap.now, false);
                         if env.usage_loading {
                             ui.spinner();
                         }
@@ -1547,9 +1547,9 @@ impl ManagerApp {
                             {
                                 ui.add_space(2.0);
                                 ui.horizontal_wrapped(|ui| {
-                                    usage_chip(ui, tr!("5h"), &go.rolling);
-                                    usage_chip(ui, tr!("7j"), &go.weekly);
-                                    usage_chip(ui, tr!("30j"), &go.monthly);
+                                    usage_chip(ui, tr!("5h"), &go.rolling, now, true);
+                                    usage_chip(ui, tr!("7j"), &go.weekly, now, true);
+                                    usage_chip(ui, tr!("30j"), &go.monthly, now, true);
                                 });
                                 if env.usage_updated > 0 {
                                     ui.label(
@@ -2801,9 +2801,9 @@ impl ManagerApp {
                 {
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(tr!("Forfait")).size(10.0).color(pal().faint));
-                        usage_chip(ui, tr!("5h"), &go.rolling);
-                        usage_chip(ui, tr!("7j"), &go.weekly);
-                        usage_chip(ui, tr!("30j"), &go.monthly);
+                        usage_chip(ui, tr!("5h"), &go.rolling, snap.now, false);
+                        usage_chip(ui, tr!("7j"), &go.weekly, snap.now, false);
+                        usage_chip(ui, tr!("30j"), &go.monthly, snap.now, false);
                     });
                     ui.add_space(2.0);
                 }
@@ -4453,10 +4453,24 @@ fn usage_color(remaining: f32, limited: bool) -> Color32 {
     }
 }
 
-fn usage_chip(ui: &mut Ui, label: &str, meter: &UsageMeter) {
+fn quota_reset_label(resets_at: Option<i64>, now: i64) -> Option<String> {
+    let resets_at = resets_at?;
+    if resets_at <= now {
+        Some(tr!("reset imminent").to_string())
+    } else {
+        Some(tr!("reste {}", format_duration(resets_at - now)))
+    }
+}
+
+fn usage_chip(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64, show_reset: bool) {
     let remaining = meter.remaining();
     let color = usage_color(remaining, meter.limited);
-    pill(ui, &format!("{label} {remaining:.0}%"), color);
+    let mut text = format!("{label} {remaining:.0}%");
+    if show_reset && let Some(reset) = quota_reset_label(meter.resets_at, now) {
+        text.push_str(" · ");
+        text.push_str(&reset);
+    }
+    pill(ui, &text, color);
 }
 
 fn usage_meter_row(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64) {
@@ -5465,6 +5479,24 @@ mod tests {
         egui::__run_test_ui(|ui| {
             qr_widget(ui, "https://example.com/auth/connect/abc123", 180.0);
         });
+    }
+
+    #[test]
+    fn quota_reset_label_shows_remaining_time() {
+        let now = 1_000_000;
+        assert_eq!(
+            quota_reset_label(Some(now + 3_600_000), now).as_deref(),
+            Some("reste 1 h 00 min")
+        );
+        assert_eq!(
+            quota_reset_label(Some(now + 90_000_000), now).as_deref(),
+            Some("reste 1 j 1 h")
+        );
+        assert_eq!(
+            quota_reset_label(Some(now - 1), now).as_deref(),
+            Some("reset imminent")
+        );
+        assert_eq!(quota_reset_label(None, now), None);
     }
 
     #[test]

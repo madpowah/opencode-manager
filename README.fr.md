@@ -249,8 +249,10 @@ les fenêtres **5 h**, **hebdomadaire** et **mensuelle**, l'heure de
 réinitialisation et un lien vers OpenCode Console.
 Les trois mêmes jauges apparaissent aussi dans la barre de droite d'une session
 ouverte, avec un bouton de rafraîchissement et l'heure de dernière mise à jour.
-Les quotas se rafraîchissent automatiquement chaque minute et à l'ouverture
-d'une session.
+Chaque jauge affiche le pourcentage restant **et le temps restant avant la
+réinitialisation** de la fenêtre (par exemple `30j 18% · reste 1 j 02 h`). Les
+quotas se rafraîchissent automatiquement chaque minute et à l'ouverture d'une
+session.
 
 Pour l'environnement local, l'app interroge d'abord l'endpoint public des
 quotas Go avec la clé OpenCode Go active stockée dans la base SQLite d'OpenCode
