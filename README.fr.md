@@ -247,8 +247,9 @@ Clique sur **Forfait** dans une section d'environnement pour ouvrir la fenêtre
 des quotas. Elle affiche, pour chaque environnement, le pourcentage restant sur
 les fenêtres **5 h**, **hebdomadaire** et **mensuelle**, l'heure de
 réinitialisation et un lien vers OpenCode Console.
-Les trois mêmes jauges apparaissent aussi dans la barre de droite d'une session
-ouverte, avec un bouton de rafraîchissement et l'heure de dernière mise à jour.
+Les trois mêmes jauges sont affichées à côté du nom de chaque environnement sur
+le tableau de bord, et dans la barre de droite d'une session ouverte, avec un
+bouton de rafraîchissement et l'heure de dernière mise à jour.
 Chaque jauge est affichée sur sa propre ligne et indique le pourcentage restant
 **et le temps restant avant la réinitialisation** de la fenêtre (par exemple
 `30j 18% · reste 1 j 02 h`). Les quotas se rafraîchissent automatiquement chaque

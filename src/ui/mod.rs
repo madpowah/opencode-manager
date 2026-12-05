@@ -834,43 +834,148 @@ impl ManagerApp {
                 };
 
                 ui.horizontal(|ui| {
-                    status_dot(ui, state_color, pulse);
-                    ui.label(
-                        RichText::new(&env.label)
-                            .size(16.0)
-                            .strong()
-                            .color(pal().text),
-                    );
-                    pill(
-                        ui,
-                        if env.is_local {
-                            tr!("LOCAL")
-                        } else {
-                            tr!("SSH")
-                        },
-                        if env.is_local {
-                            pal().accent
-                        } else {
-                            pal().muted
-                        },
-                    );
-                    ui.label(RichText::new(&env.host_label).size(10.0).color(pal().faint));
-                    ui.add_space(4.0);
-                    if env.waiting_count > 0 {
-                        pill(ui, &tr!("{} en attente", env.waiting_count), pal().amber);
-                    }
-                    let questions: usize = env.pending_questions.values().sum();
-                    if questions > 0 {
-                        pill(ui, &tr!("{} question(s)", questions), pal().amber);
-                    }
-                    if env.running_count > 0 {
-                        pill(ui, &tr!("{} en cours", env.running_count), pal().green);
-                    }
-                    if env.inactive_count > 0 {
-                        pill(ui, &tr!("{} inactive(s)", env.inactive_count), pal().muted);
-                    }
-                    if !env.tracked.is_empty() {
-                        pill(ui, &format!("{}", env.tracked.len()), pal().accent);
+                    ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            status_dot(ui, state_color, pulse);
+                            ui.label(
+                                RichText::new(&env.label)
+                                    .size(16.0)
+                                    .strong()
+                                    .color(pal().text),
+                            );
+                            pill(
+                                ui,
+                                if env.is_local {
+                                    tr!("LOCAL")
+                                } else {
+                                    tr!("SSH")
+                                },
+                                if env.is_local {
+                                    pal().accent
+                                } else {
+                                    pal().muted
+                                },
+                            );
+                            let host = ui.label(
+                                RichText::new(&env.host_label).size(10.0).color(pal().faint),
+                            );
+                            if !env.service_url.is_empty() {
+                                host.on_hover_text(&env.service_url);
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(state_label)
+                                    .size(10.5)
+                                    .strong()
+                                    .color(state_color),
+                            );
+                            if env.live {
+                                ui.label(
+                                    RichText::new(tr!("•  temps réel"))
+                                        .size(9.5)
+                                        .color(pal().faint),
+                                );
+                            }
+                            if env.waiting_count > 0 {
+                                pill(ui, &tr!("{} en attente", env.waiting_count), pal().amber);
+                            }
+                            let questions: usize = env.pending_questions.values().sum();
+                            if questions > 0 {
+                                pill(ui, &tr!("{} question(s)", questions), pal().amber);
+                            }
+                            if env.running_count > 0 {
+                                pill(ui, &tr!("{} en cours", env.running_count), pal().green);
+                            }
+                            if env.inactive_count > 0 {
+                                pill(ui, &tr!("{} inactive(s)", env.inactive_count), pal().muted);
+                            }
+                            if !env.tracked.is_empty() {
+                                pill(ui, &format!("{}", env.tracked.len()), pal().accent);
+                            }
+                            if env.last_sync > 0 {
+                                ui.label(
+                                    RichText::new(tr!(
+                                        "synchronisé {}",
+                                        format_ago(env.last_sync, snap.now)
+                                    ))
+                                    .size(9.5)
+                                    .color(pal().faint),
+                                );
+                            }
+                        });
+                    });
+
+                    if let Some(usage) = &env.usage
+                        && let Some(go) = &usage.go
+                    {
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        Button::new(RichText::new(tr!("Forfait")).size(9.5))
+                                            .frame(false),
+                                    )
+                                    .on_hover_text(tr!("Voir le détail du forfait"))
+                                    .clicked()
+                                {
+                                    self.usage_open = true;
+                                    self.send(Command::RefreshUsage(env.id.clone()));
+                                }
+                                if env.usage_loading {
+                                    ui.spinner();
+                                }
+                                if ui
+                                    .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
+                                    .on_hover_text(tr!("Actualiser le forfait"))
+                                    .clicked()
+                                {
+                                    self.send(Command::RefreshUsage(env.id.clone()));
+                                }
+                            });
+                            ui.add_space(1.0);
+                            usage_lines(ui, go, snap.now);
+                        });
+                    } else if env.usage_loading {
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    RichText::new(tr!("Chargement du forfait…"))
+                                        .size(9.5)
+                                        .color(pal().faint),
+                                );
+                            });
+                        });
+                    } else if let Some(err) = &env.usage_error {
+                        ui.add_space(12.0);
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        Button::new(
+                                            RichText::new(tr!("Forfait indisponible"))
+                                                .size(9.5)
+                                                .color(pal().amber),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_text(err)
+                                    .clicked()
+                                {
+                                    self.usage_open = true;
+                                }
+                                if ui
+                                    .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
+                                    .on_hover_text(tr!("Actualiser le forfait"))
+                                    .clicked()
+                                {
+                                    self.send(Command::RefreshUsage(env.id.clone()));
+                                }
+                            });
+                        });
                     }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -918,97 +1023,6 @@ impl ManagerApp {
                         }
                     });
                 });
-
-                ui.add_space(2.0);
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(state_label)
-                            .size(10.5)
-                            .strong()
-                            .color(state_color),
-                    );
-                    if env.live {
-                        ui.label(
-                            RichText::new(tr!("•  temps réel"))
-                                .size(9.5)
-                                .color(pal().faint),
-                        );
-                    }
-                    if !env.service_url.is_empty() {
-                        ui.label(RichText::new(&env.service_url).size(9.5).color(pal().faint));
-                    }
-                    if env.last_sync > 0 {
-                        ui.label(
-                            RichText::new(tr!(
-                                "synchronisé {}",
-                                format_ago(env.last_sync, snap.now)
-                            ))
-                            .size(9.5)
-                            .color(pal().faint),
-                        );
-                    }
-                });
-                if let Some(usage) = &env.usage
-                    && let Some(go) = &usage.go
-                {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(Button::new(RichText::new(tr!("Forfait")).size(9.5)).frame(false))
-                            .on_hover_text(tr!("Voir le détail du forfait"))
-                            .clicked()
-                        {
-                            self.usage_open = true;
-                            self.send(Command::RefreshUsage(env.id.clone()));
-                        }
-                        if env.usage_loading {
-                            ui.spinner();
-                        }
-                        if ui
-                            .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
-                            .on_hover_text(tr!("Actualiser le forfait"))
-                            .clicked()
-                        {
-                            self.send(Command::RefreshUsage(env.id.clone()));
-                        }
-                    });
-                    ui.add_space(2.0);
-                    usage_line(ui, tr!("5h"), &go.rolling, snap.now);
-                    usage_line(ui, tr!("7j"), &go.weekly, snap.now);
-                    usage_line(ui, tr!("30j"), &go.monthly, snap.now);
-                } else if env.usage_loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new(tr!("Chargement du forfait…"))
-                                .size(9.5)
-                                .color(pal().faint),
-                        );
-                    });
-                } else if let Some(err) = &env.usage_error {
-                    ui.horizontal(|ui| {
-                        if ui
-                            .add(
-                                Button::new(
-                                    RichText::new(tr!("Forfait indisponible"))
-                                        .size(9.5)
-                                        .color(pal().amber),
-                                )
-                                .frame(false),
-                            )
-                            .on_hover_text(err)
-                            .clicked()
-                        {
-                            self.usage_open = true;
-                        }
-                        if ui
-                            .add(Button::new(RichText::new("↻").size(10.0)).frame(false))
-                            .on_hover_text(tr!("Actualiser le forfait"))
-                            .clicked()
-                        {
-                            self.send(Command::RefreshUsage(env.id.clone()));
-                        }
-                    });
-                }
 
                 if let Some(err) = &env.error {
                     ui.add_space(6.0);
@@ -1547,9 +1561,7 @@ impl ManagerApp {
                                 && let Some(go) = &usage.go
                             {
                                 ui.add_space(2.0);
-                                usage_line(ui, tr!("5h"), &go.rolling, now);
-                                usage_line(ui, tr!("7j"), &go.weekly, now);
-                                usage_line(ui, tr!("30j"), &go.monthly, now);
+                                usage_lines(ui, go, now);
                                 if env.usage_updated > 0 {
                                     ui.label(
                                         RichText::new(tr!(
@@ -4461,6 +4473,15 @@ fn quota_reset_label(resets_at: Option<i64>, now: i64) -> Option<String> {
     }
 }
 
+fn usage_lines(ui: &mut Ui, go: &crate::model::GoUsage, now: i64) {
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        usage_line(ui, tr!("5h"), &go.rolling, now);
+        usage_line(ui, tr!("7j"), &go.weekly, now);
+        usage_line(ui, tr!("30j"), &go.monthly, now);
+    });
+}
+
 fn usage_line(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64) {
     let remaining = meter.remaining();
     let color = usage_color(remaining, meter.limited);
@@ -4469,8 +4490,9 @@ fn usage_line(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64) {
             [34.0, 16.0],
             Label::new(RichText::new(label).size(10.0).strong().color(color)),
         );
+        let percent = format!("{remaining:.0}%");
         ui.label(
-            RichText::new(tr!("{:.0}% restant", remaining))
+            RichText::new(tr!("{} restant", percent))
                 .size(10.0)
                 .strong()
                 .color(color),
@@ -4525,8 +4547,9 @@ fn usage_meter_row(ui: &mut Ui, label: &str, meter: &UsageMeter, now: i64) {
         );
     });
     ui.horizontal_wrapped(|ui| {
+        let used = format!("{:.0}%", meter.percent);
         ui.label(
-            RichText::new(tr!("utilisé {:.0}%", meter.percent))
+            RichText::new(tr!("utilisé {}", used))
                 .size(9.5)
                 .color(pal().faint),
         );
