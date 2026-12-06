@@ -200,7 +200,7 @@ impl SessionInfo {
 
     pub fn model_label(&self) -> String {
         if self.model_id.is_empty() {
-            crate::i18n::tr("modèle inconnu").to_string()
+            crate::i18n::tr("Défaut OpenCode").to_string()
         } else {
             self.model_id.clone()
         }

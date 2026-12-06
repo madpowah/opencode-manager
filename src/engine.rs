@@ -484,11 +484,39 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                             sh.create_pending = true;
                                             sh.create_error = None;
                                         }
+                                        // « Défaut OpenCode » : résoudre le modèle
+                                        // effectif du projet pour que la session
+                                        // affiche immédiatement le bon modèle.
+                                        let requested_model = match model.clone() {
+                                            Some(model) => Some(model),
+                                            None => {
+                                                let project = api
+                                                    .default_model_for(&directory)
+                                                    .await
+                                                    .ok()
+                                                    .flatten();
+                                                project.or_else(|| {
+                                                    let sh = shared.lock().unwrap();
+                                                    sh.environment(&env)
+                                                        .and_then(|env| {
+                                                            env.default_model.as_ref()
+                                                        })
+                                                        .map(|model| model.model_ref())
+                                                })
+                                            }
+                                        };
                                         match api
-                                            .create_session(&directory, model.as_ref())
+                                            .create_session(&directory, requested_model.as_ref())
                                             .await
                                         {
-                                            Ok(info) => {
+                                            Ok(mut info) => {
+                                                if info.model_id.is_empty()
+                                                    && let Some(model) = &requested_model
+                                                {
+                                                    info.model_id = model.id.clone();
+                                                    info.provider_id =
+                                                        model.provider_id.clone();
+                                                }
                                                 let id = info.id.clone();
                                                 {
                                                     let mut sh = shared.lock().unwrap();

@@ -48,7 +48,9 @@ interrompre la session.
   demandes de permission (`une fois`, `toujours`, `refuser`).
 - **Création de session** : choix de l'**environnement**, du répertoire via un
   navigateur de dossiers intégré (API OpenCode) et du modèle avec le défaut
-  OpenCode en premier.
+  OpenCode en premier. Choisir le défaut résout le modèle configuré pour le
+  projet (ou le défaut global), donc la nouvelle carte affiche immédiatement le
+  vrai modèle au lieu de « modèle inconnu ».
 - **Changement de modèle** : clic sur le nom du modèle dans l'en-tête ou le
   panneau latéral d'une session.
 - **Tri lisible** : action requise, puis en cours, puis inactives ; à statut

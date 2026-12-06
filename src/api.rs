@@ -330,6 +330,28 @@ impl Api {
         Ok(UsageLimits::from_value(&value["data"]))
     }
 
+    /// Modèle par défaut effectif pour un répertoire, en lisant la
+    /// configuration OpenCode (le dernier document prioritaire gagne).
+    pub async fn default_model_for(&self, directory: &str) -> ApiResult<Option<ModelRef>> {
+        let value = self
+            .get(
+                "/api/config",
+                &[("location[directory]", directory.to_string())],
+            )
+            .await?;
+        let docs = value
+            .as_array()
+            .or_else(|| value["data"].as_array())
+            .cloned()
+            .unwrap_or_default();
+        for doc in docs.iter().rev() {
+            if let Some(model) = parse_config_model(&doc["info"]) {
+                return Ok(Some(model));
+            }
+        }
+        Ok(None)
+    }
+
     pub async fn list_models(&self) -> ApiResult<Vec<ModelInfo>> {
         let value = self.get("/api/model", &[]).await?;
         let mut models: Vec<ModelInfo> = value["data"]
@@ -522,6 +544,35 @@ impl Api {
     }
 }
 
+fn parse_config_model(info: &Value) -> Option<ModelRef> {
+    parse_model_value(&info["model"])
+}
+
+fn parse_model_value(value: &Value) -> Option<ModelRef> {
+    if let Some(text) = value.as_str() {
+        let text = text.trim().split('#').next().unwrap_or("").trim();
+        if text.is_empty() {
+            return None;
+        }
+        return Some(match text.split_once('/') {
+            Some((provider, id)) => ModelRef::new(id.to_string(), provider.to_string()),
+            None => ModelRef::new(text.to_string(), String::new()),
+        });
+    }
+    let provider = value["providerID"]
+        .as_str()
+        .or_else(|| value["provider_id"].as_str())
+        .unwrap_or_default();
+    let id = value["model"]
+        .as_str()
+        .or_else(|| value["id"].as_str())?
+        .trim();
+    if id.is_empty() {
+        return None;
+    }
+    Some(ModelRef::new(id.to_string(), provider.to_string()))
+}
+
 fn parse_sessions(value: &Value) -> Vec<SessionInfo> {
     value["data"]
         .as_array()
@@ -553,6 +604,29 @@ mod tests {
     }
 
     #[test]
+    fn parses_config_models() {
+        assert_eq!(
+            parse_model_value(&json!("opencode-go/glm-5.4")),
+            Some(ModelRef::new(
+                "glm-5.4".to_string(),
+                "opencode-go".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_model_value(&json!({"providerID":"opencode-go","model":"hy4-flash"})),
+            Some(ModelRef::new(
+                "hy4-flash".to_string(),
+                "opencode-go".to_string()
+            ))
+        );
+        assert_eq!(
+            parse_model_value(&json!("plain-model")),
+            Some(ModelRef::new("plain-model".to_string(), String::new()))
+        );
+        assert_eq!(parse_model_value(&json!("")), None);
+    }
+
+    #[test]
     fn parse_active_map() {
         let value = json!({"data": {"ses_1": {"type": "running"}, "ses_2": {"type": "running"}}});
         let mut ids: Vec<String> = value["data"].as_object().unwrap().keys().cloned().collect();
@@ -566,11 +640,25 @@ mod tests {
         let api = Api::discover().expect("service OpenCode");
         let dir = std::env::temp_dir().join("opencode-manager-api-test");
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("opencode.json"),
+            r#"{"model":"opencode-go/glm-5.4"}"#,
+        )
+        .unwrap();
+        let resolved = api
+            .default_model_for(dir.to_str().unwrap())
+            .await
+            .expect("configuration du projet")
+            .expect("modèle par défaut du projet");
+        assert_eq!(resolved.id, "glm-5.4");
+        assert_eq!(resolved.provider_id, "opencode-go");
         let info = api
-            .create_session(dir.to_str().unwrap(), None)
+            .create_session(dir.to_str().unwrap(), Some(&resolved))
             .await
             .expect("création de session");
         assert!(!info.id.is_empty());
+        assert_eq!(info.model_id, "glm-5.4");
+        assert_eq!(info.provider_id, "opencode-go");
         api.rename_session(&info.id, "Renamed by integration test")
             .await
             .expect("renommage de la session");
@@ -590,5 +678,6 @@ mod tests {
         api.delete_session(&info.id)
             .await
             .expect("suppression de la session de test");
+        let _ = std::fs::remove_file(dir.join("opencode.json"));
     }
 }
