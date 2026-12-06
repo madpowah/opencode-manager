@@ -508,6 +508,11 @@ impl Api {
         .await
     }
 
+    pub async fn background_session(&self, id: &str) -> ApiResult<Value> {
+        self.post(&format!("/api/session/{id}/background"), None)
+            .await
+    }
+
     pub async fn interrupt(&self, id: &str) -> ApiResult<Value> {
         self.post(&format!("/api/session/{id}/interrupt"), None)
             .await
@@ -657,6 +662,9 @@ mod tests {
             .await
             .expect("création de session");
         assert!(!info.id.is_empty());
+        api.background_session(&info.id)
+            .await
+            .expect("mise en arrière-plan sans tâche active");
         assert_eq!(info.model_id, "glm-5.4");
         assert_eq!(info.provider_id, "opencode-go");
         api.rename_session(&info.id, "Renamed by integration test")

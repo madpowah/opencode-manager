@@ -9,7 +9,7 @@ use serde_json::Value;
 use crate::i18n::Language;
 use crate::model::{
     FsEntry, FsListing, ModelInfo, ModelMeta, ModelRef, PermissionReq, QuestionForm, SessionInfo,
-    UsageLimits,
+    UsageLimits, now_ms,
 };
 use crate::remote::EnvironmentConfig;
 
@@ -70,6 +70,8 @@ pub struct Detail {
     pub context_tokens: u64,
     pub context_limit: u64,
     pub missing: bool,
+    /// Message éphémère (ex. tâche mise en arrière-plan), avec expiration.
+    pub notice: Option<(String, i64)>,
     /// Dernier chargement du détail, pour espacer les rafraîchissements.
     pub last_loaded: Option<Instant>,
 }
@@ -95,6 +97,7 @@ impl Detail {
             context_tokens: 0,
             context_limit: 0,
             missing: false,
+            notice: None,
             last_loaded: None,
         }
     }
@@ -272,6 +275,16 @@ impl Shared {
     }
 
     /// Applique un nouveau titre sans attendre le prochain rafraîchissement.
+    pub fn set_notice(&mut self, env_id: &str, id: &str, message: String) {
+        if let Some(detail) = self.detail.as_mut()
+            && detail.id == id
+            && detail.host == env_id
+        {
+            let detail = Arc::make_mut(detail);
+            detail.notice = Some((message, now_ms() + 6000));
+        }
+    }
+
     pub fn set_title(&mut self, env_id: &str, id: &str, title: &str) {
         if let Some(tracked) = self
             .tracked

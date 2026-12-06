@@ -72,6 +72,8 @@ a session at any time without interrupting it.
   with the waiting count.
 - **Per-session drafts**: each session keeps its own unsent message; switching
   sessions no longer leaks text into the wrong conversation.
+- **Background tasks**: move a blocking tool or subagent to the background from
+  an open session and keep the same conversation going.
 - **OpenCode Go plan**: 5-hour, weekly and monthly remaining quotas, plus
   per-model estimated requests and comparison bars in the model picker.
 - **Device pairing**: a **Pair** button runs `opencode pair --remote` and
@@ -269,6 +271,17 @@ phone or tablet to open the OpenCode web app.
 - Pairing uses the **local** OpenCode service of this machine.
 - The `OPENCODE_BIN` environment variable can point to a non-standard OpenCode
   executable.
+
+### Move a task to the background
+
+In an open running session, click **Move to background** (side panel) or
+**Background** (next to the send button). The app calls OpenCode's
+`/api/session/{id}/background` endpoint, which moves active blocking tools such
+as subagents to background observation. A green confirmation appears and the
+agent can continue in the same prompt; the background work keeps running and
+reports back later.
+
+**Interrupt** remains available to stop the current execution instead.
 
 ### Notifications, tray and drafts
 

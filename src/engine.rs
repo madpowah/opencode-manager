@@ -43,6 +43,10 @@ pub enum Command {
         env: String,
         id: String,
     },
+    Background {
+        env: String,
+        id: String,
+    },
     ReplyPermission {
         env: String,
         session_id: String,
@@ -332,6 +336,44 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                         && let Err(err) = api.interrupt(&id).await
                                     {
                                         set_detail_error(&shared, &env, &id, err.to_string());
+                                    }
+                                }
+                                Command::Background { env, id } => {
+                                    if let Some(api) = api_for(&runtimes, &env) {
+                                        match api.background_session(&id).await {
+                                            Ok(_) => {
+                                                let mut sh = shared.lock().unwrap();
+                                                sh.set_notice(
+                                                    &env,
+                                                    &id,
+                                                    crate::tr!(
+                                                        "Tâche envoyée en arrière-plan — la session continue."
+                                                    )
+                                                    .to_string(),
+                                                );
+                                                if let Some(d) = sh.detail.as_mut()
+                                                    && d.id == id
+                                                    && d.host == env
+                                                {
+                                                    Arc::make_mut(d).needs_reload = true;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                set_detail_error(
+                                                    &shared,
+                                                    &env,
+                                                    &id,
+                                                    err.to_string(),
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        set_detail_error(
+                                            &shared,
+                                            &env,
+                                            &id,
+                                            crate::tr!("Environnement non connecté.").into(),
+                                        );
                                     }
                                 }
                                 Command::ReplyPermission {

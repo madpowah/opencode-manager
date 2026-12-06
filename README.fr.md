@@ -79,6 +79,8 @@ interrompre la session.
   compteur de sessions en attente.
 - **Brouillons par session** : chaque session garde son message non envoyé ;
   changer de session ne mélange plus les textes.
+- **Tâches en arrière-plan** : déplace un outil ou un sous-agent bloquant en
+  arrière-plan depuis une session ouverte et continue la même conversation.
 - **Forfait OpenCode Go** : quotas restants 5 h, hebdomadaire et mensuel, et
   estimation du nombre de requêtes par modèle avec barres comparatives dans le
   sélecteur.
@@ -290,6 +292,17 @@ le code avec un téléphone ou une tablette pour ouvrir l'app web OpenCode.
 - L'appairage utilise le service OpenCode **local** de cette machine.
 - La variable `OPENCODE_BIN` permet d'indiquer un exécutable OpenCode
   non standard.
+
+### Mettre une tâche en arrière-plan
+
+Dans une session en cours, clique sur **Mettre en arrière-plan** (panneau
+latéral) ou **Arrière-plan** (à côté du bouton d'envoi). L'app appelle
+l'endpoint OpenCode `/api/session/{id}/background`, qui déplace les outils
+bloquants actifs (comme les sous-agents) en observation arrière-plan. Une
+confirmation verte apparaît et l'agent peut continuer dans le même prompt ;
+le travail en arrière-plan continue et remontera son résultat plus tard.
+
+**Interrompre** reste disponible pour arrêter l'exécution en cours.
 
 ### Notifications, tray et brouillons
 

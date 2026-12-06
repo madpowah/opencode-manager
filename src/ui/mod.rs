@@ -1468,6 +1468,25 @@ impl ManagerApp {
                             if ui
                                 .add(
                                     Button::new(
+                                        RichText::new(tr!("Mettre en arrière-plan")).size(12.5),
+                                    )
+                                    .fill(pal().accent.gamma_multiply(0.10))
+                                    .corner_radius(7),
+                                )
+                                .on_hover_text(tr!(
+                                    "Déplacer la tâche bloquante en arrière-plan et continuer la session"
+                                ))
+                                .clicked()
+                            {
+                                self.send(Command::Background {
+                                    env: d.host.clone(),
+                                    id: d.id.clone(),
+                                });
+                            }
+                            ui.add_space(4.0);
+                            if ui
+                                .add(
+                                    Button::new(
                                         RichText::new(tr!("Interrompre l'exécution"))
                                             .size(12.5)
                                             .color(pal().amber),
@@ -2152,7 +2171,7 @@ impl ManagerApp {
         &mut self,
         root: &mut Ui,
         d: &Detail,
-        _now: i64,
+        now: i64,
         child_waiting: usize,
         child_questions: usize,
     ) {
@@ -2196,6 +2215,22 @@ impl ManagerApp {
                                 ))
                                 .size(11.5)
                                 .color(pal().amber),
+                            );
+                        });
+                    ui.add_space(6.0);
+                }
+
+                if let Some((message, until)) = &d.notice
+                    && *until > now
+                {
+                    Frame::new()
+                        .fill(pal().green.gamma_multiply(0.08))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::symmetric(10, 8))
+                        .stroke(Stroke::new(1.0, pal().green.gamma_multiply(0.4)))
+                        .show(ui, |ui| {
+                            ui.label(
+                                RichText::new(message).size(11.5).color(pal().green),
                             );
                         });
                     ui.add_space(6.0);
@@ -2277,13 +2312,35 @@ impl ManagerApp {
                             if ui
                                 .add(
                                     Button::new(
+                                        RichText::new(tr!("Arrière-plan"))
+                                            .size(11.0)
+                                            .color(pal().accent),
+                                    )
+                                    .fill(pal().accent.gamma_multiply(0.10))
+                                    .corner_radius(8)
+                                    .min_size(vec2(button_width, 24.0)),
+                                )
+                                .on_hover_text(tr!(
+                                    "Déplacer la tâche bloquante en arrière-plan et continuer la session"
+                                ))
+                                .clicked()
+                            {
+                                self.send(Command::Background {
+                                    env: d.host.clone(),
+                                    id: d.id.clone(),
+                                });
+                            }
+                            ui.add_space(3.0);
+                            if ui
+                                .add(
+                                    Button::new(
                                         RichText::new(tr!("Interrompre"))
                                             .size(12.0)
                                             .color(pal().amber),
                                     )
                                     .fill(pal().amber.gamma_multiply(0.10))
                                     .corner_radius(8)
-                                    .min_size(vec2(button_width, 26.0)),
+                                    .min_size(vec2(button_width, 24.0)),
                                 )
                                 .clicked()
                             {
