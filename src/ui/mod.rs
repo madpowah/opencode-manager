@@ -85,6 +85,7 @@ struct Snapshot {
     now: i64,
     dir_listing: Option<crate::state::DirListing>,
     dir_env: String,
+    dir_creating: bool,
     create_pending: bool,
     create_error: Option<String>,
     last_directory: Option<String>,
@@ -204,6 +205,7 @@ pub struct ManagerApp {
     create_model: Option<ModelRef>,
     dir_picker_open: bool,
     dir_path: String,
+    dir_new_name: String,
     dir_show_hidden: bool,
     model_picker: Option<ModelPicker>,
     settings_open: bool,
@@ -275,6 +277,7 @@ impl ManagerApp {
             create_model: None,
             dir_picker_open: false,
             dir_path: String::new(),
+            dir_new_name: String::new(),
             dir_show_hidden: false,
             model_picker: None,
             settings_open: false,
@@ -487,6 +490,7 @@ impl ManagerApp {
                 None
             },
             dir_env: sh.dir_env.clone(),
+            dir_creating: sh.dir_creating,
             create_pending: sh.create_pending,
             create_error: sh.create_error.clone(),
             last_directory: sh.last_directory.clone(),
@@ -531,6 +535,14 @@ impl eframe::App for ManagerApp {
                 (env, id)
             })
         };
+        let created_dir = { self.shared.lock().unwrap().dir_created.take() };
+        if let Some(path) = created_dir {
+            self.create_dir = path;
+            self.dir_picker_open = false;
+            self.create_open = true;
+            self.dir_new_name.clear();
+        }
+
         if let Some((env, id)) = created {
             self.create_open = false;
             self.dir_picker_open = false;
@@ -2624,6 +2636,7 @@ impl ManagerApp {
         let mut cancel = false;
         let mut go: Option<String> = None;
         let mut choose: Option<String> = None;
+        let mut create_folder = false;
 
         egui::Window::new(tr!("Choisir un répertoire"))
             .open(&mut open)
@@ -2679,6 +2692,39 @@ impl ManagerApp {
                     }
                     ui.checkbox(&mut self.dir_show_hidden, tr!("Dossiers cachés"));
                 });
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(tr!("Nouveau dossier"))
+                            .size(10.5)
+                            .color(pal().faint),
+                    );
+                    ui.add(
+                        TextEdit::singleline(&mut self.dir_new_name)
+                            .hint_text(tr!("Nom du dossier"))
+                            .desired_width(260.0),
+                    );
+                    let valid = valid_new_dir_name(&self.dir_new_name);
+                    if ui
+                        .add_enabled(
+                            valid && !snap.dir_creating,
+                            primary_button(tr!("Créer le dossier")),
+                        )
+                        .clicked()
+                    {
+                        create_folder = true;
+                    }
+                    if snap.dir_creating {
+                        ui.spinner();
+                    }
+                });
+                if !self.dir_new_name.trim().is_empty() && !valid_new_dir_name(&self.dir_new_name) {
+                    ui.label(
+                        RichText::new(tr!("Nom de dossier invalide (évite /, \\ et ..)."))
+                            .size(10.0)
+                            .color(pal().red),
+                    );
+                }
                 ui.add_space(6.0);
 
                 let listing = snap
@@ -2767,6 +2813,26 @@ impl ManagerApp {
                 });
             });
 
+        if create_folder {
+            let name = self.dir_new_name.trim();
+            if valid_new_dir_name(name) {
+                let base = snap
+                    .dir_listing
+                    .as_ref()
+                    .filter(|_| snap.dir_env == self.create_env)
+                    .map(|listing| listing.path.clone())
+                    .unwrap_or_else(|| self.dir_path.clone());
+                let path = std::path::Path::new(&base)
+                    .join(name)
+                    .to_string_lossy()
+                    .to_string();
+                self.dir_path = path.clone();
+                self.send(Command::CreateDir {
+                    env: env_id.clone(),
+                    path,
+                });
+            }
+        }
         if let Some(path) = go {
             self.dir_path = path.clone();
             self.send(Command::ListDir { env: env_id, path });
@@ -4530,6 +4596,11 @@ fn quota_reset_label(resets_at: Option<i64>, now: i64) -> Option<String> {
     }
 }
 
+fn valid_new_dir_name(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\')
+}
+
 fn usage_lines(ui: &mut Ui, go: &crate::model::GoUsage, now: i64) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
@@ -5510,6 +5581,7 @@ mod tests {
             create_model: None,
             dir_picker_open: false,
             dir_path: String::new(),
+            dir_new_name: String::new(),
             dir_show_hidden: false,
             model_picker: None,
             settings_open: false,

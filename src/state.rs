@@ -170,6 +170,8 @@ pub struct Shared {
     pub last_directory: Option<String>,
     pub dir_listing: Option<DirListing>,
     pub dir_env: String,
+    pub dir_creating: bool,
+    pub dir_created: Option<String>,
     pub create_pending: bool,
     pub create_error: Option<String>,
     pub created_session: Option<String>,

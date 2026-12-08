@@ -1,6 +1,6 @@
 [package]
 name = "opencode-manager"
-version = "0.10.0"
+version = "0.10.1"
 edition = "2024"
 description = "Desktop dashboard to monitor and drive multiple OpenCode sessions, local or remote over SSH"
 repository = "https://github.com/madpowah/opencode-manager"

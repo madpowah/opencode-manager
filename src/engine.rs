@@ -70,6 +70,10 @@ pub enum Command {
         env: String,
         path: String,
     },
+    CreateDir {
+        env: String,
+        path: String,
+    },
     CreateSession {
         env: String,
         directory: String,
@@ -517,6 +521,61 @@ pub fn start(shared: Arc<Mutex<Shared>>) -> UnboundedSender<Command> {
                                                 crate::tr!("Environnement non connecté.").to_string(),
                                             ),
                                         });
+                                    }
+                                }
+                                Command::CreateDir { env, path } => {
+                                    {
+                                        let mut sh = shared.lock().unwrap();
+                                        sh.dir_creating = true;
+                                        sh.dir_env = env.clone();
+                                        sh.dir_listing = Some(crate::state::DirListing {
+                                            path: path.clone(),
+                                            parent: std::path::Path::new(&path)
+                                                .parent()
+                                                .map(|p| p.to_string_lossy().to_string()),
+                                            entries: Vec::new(),
+                                            loading: true,
+                                            error: None,
+                                        });
+                                    }
+                                    let result = if env == "local" {
+                                        std::fs::create_dir_all(&path)
+                                            .map(|_| ())
+                                            .map_err(|err| err.to_string())
+                                    } else {
+                                        let shell = runtimes
+                                            .get(&env)
+                                            .and_then(|runtime| runtime.shell.clone());
+                                        match shell {
+                                            Some(shell) => shell
+                                                .ensure_dir(&path)
+                                                .await
+                                                .map(|_| ())
+                                                .map_err(|err| err.to_string()),
+                                            None => Err(crate::tr!(
+                                                "Environnement non connecté."
+                                            )
+                                            .to_string()),
+                                        }
+                                    };
+                                    {
+                                        let mut sh = shared.lock().unwrap();
+                                        sh.dir_creating = false;
+                                        match result {
+                                            Ok(_) => {
+                                                sh.dir_created = Some(path.clone());
+                                                if let Some(listing) = sh.dir_listing.as_mut() {
+                                                    listing.loading = false;
+                                                    listing.error = None;
+                                                }
+                                            }
+                                            Err(err) => {
+                                                if let Some(listing) = sh.dir_listing.as_mut() {
+                                                    listing.loading = false;
+                                                    listing.error = Some(err);
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 Command::CreateSession { env, directory, model } => {

@@ -50,7 +50,9 @@ interrompre la session.
   navigateur de dossiers intégré (API OpenCode) et du modèle avec le défaut
   OpenCode en premier. Choisir le défaut résout le modèle configuré pour le
   projet (ou le défaut global), donc la nouvelle carte affiche immédiatement le
-  vrai modèle au lieu de « modèle inconnu ».
+  vrai modèle au lieu de « modèle inconnu ». Le navigateur de dossiers permet
+  aussi de **créer un nouveau dossier** dans l'environnement sélectionné
+  (local ou SSH) et de le choisir immédiatement.
 - **Changement de modèle** : clic sur le nom du modèle dans l'en-tête ou le
   panneau latéral d'une session.
 - **Tri lisible** : action requise, puis en cours, puis inactives ; à statut
